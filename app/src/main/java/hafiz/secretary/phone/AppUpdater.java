@@ -2,9 +2,11 @@ package hafiz.secretary.phone;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -17,6 +19,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
@@ -66,7 +69,7 @@ final class AppUpdater {
         void onUpdateState(State state, Release release, File apk, String message, boolean manual);
     }
 
-    enum State { CHECKING, DOWNLOADING, READY, UP_TO_DATE, ERROR }
+    enum State { CHECKING, DOWNLOADING, INSTALLING, READY, UP_TO_DATE, ERROR }
 
     static final class Release {
         final long versionCode;
@@ -85,7 +88,7 @@ final class AppUpdater {
     }
 
     private static volatile long lastCheckAt;
-    private static volatile boolean inFlight;
+    private static volatile boolean inFlight, installing;
     private static volatile Release readyRelease;
     private static volatile File readyApk;
     private static volatile long autoPromptedVersion;
@@ -273,7 +276,12 @@ final class AppUpdater {
             return;
         }
         awaitingInstallPermission = false;
-        launchSystemInstaller(activity, apk);
+        if (Build.VERSION.SDK_INT >= 31) {
+            commitSilentInstall(activity.getApplicationContext(), apk, false,
+                    () -> post(activity, () -> launchSystemInstaller(activity, apk)));
+        } else {
+            launchSystemInstaller(activity, apk);
+        }
     }
 
     static void resumePendingInstall(Activity activity) {
@@ -281,8 +289,114 @@ final class AppUpdater {
         awaitingInstallPermission = false;
         File apk = readyApk;
         if (apk != null && apk.isFile() && activity.getPackageManager().canRequestPackageInstalls()) {
-            launchSystemInstaller(activity, apk);
+            if (Build.VERSION.SDK_INT >= 31) {
+                commitSilentInstall(activity.getApplicationContext(), apk, false,
+                        () -> post(activity, () -> launchSystemInstaller(activity, apk)));
+            } else {
+                launchSystemInstaller(activity, apk);
+            }
         }
+    }
+
+    static PackageInstaller.SessionParams createSessionParams(Context context, long apkSizeBytes) {
+        PackageInstaller.SessionParams params =
+                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(context.getPackageName());
+        if (apkSizeBytes > 0) params.setSize(apkSizeBytes);
+        params.setInstallReason(PackageManager.INSTALL_REASON_USER);
+        if (Build.VERSION.SDK_INT >= 31) {
+            // Enables zero-tap self-updates on Android 12+ when UPDATE_PACKAGES_WITHOUT_USER_ACTION is declared.
+            // Source: https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int)
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        }
+        return params;
+    }
+
+    static void commitSilentInstall(Context context, File apk, boolean background, Runnable onError) {
+        if (apk == null || !apk.isFile()) return;
+        if (SecretaryCallService.ongoing() || PhoneService.current() != null) return;
+        if (!context.getPackageManager().canRequestPackageInstalls()) return;
+        if (installing) return;
+        installing = true;
+        UPDATE_IO.execute(() -> {
+            PackageInstaller installer = context.getPackageManager().getPackageInstaller();
+            PackageInstaller.Session session = null;
+            int sessionId = -1;
+            try {
+                for (PackageInstaller.SessionInfo stale : installer.getMySessions()) {
+                    try { installer.abandonSession(stale.getSessionId()); } catch (RuntimeException ignored) {}
+                }
+                long size = apk.length();
+                sessionId = installer.createSession(createSessionParams(context, size));
+                session = installer.openSession(sessionId);
+                byte[] buf = new byte[32768];
+                try (InputStream in = new FileInputStream(apk);
+                     OutputStream out = session.openWrite("base.apk", 0, size)) {
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    session.fsync(out);
+                }
+                Intent callback = new Intent(context, UpdateInstallReceiver.class)
+                        .putExtra(UpdateInstallReceiver.EXTRA_BACKGROUND, background);
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+                PendingIntent pi = PendingIntent.getBroadcast(context, sessionId, callback, flags);
+                Log.i("SecretaryFlow", "update_silent_commit session=" + sessionId + " bg=" + background);
+                session.commit(pi.getIntentSender());
+                session.close();
+                session = null;
+            } catch (IOException | RuntimeException e) {
+                Log.i("SecretaryFlow", "update_silent_install_err err=" + e.getClass().getSimpleName());
+                if (session != null) {
+                    try { session.close(); } catch (RuntimeException ignored) {}
+                }
+                if (sessionId != -1) {
+                    try { installer.abandonSession(sessionId); } catch (RuntimeException ignored) {}
+                }
+                installing = false;
+                if (onError != null) onError.run();
+            }
+        });
+    }
+
+    static void backgroundCheckAndInstall(Context app, Runnable done) {
+        UPDATE_IO.execute(() -> {
+            try {
+                if (SecretaryCallService.ongoing() || PhoneService.current() != null || inFlight || installing) return;
+                inFlight = true;
+                long installed = installedVersionCode(app);
+                lastCheckAt = SystemClock.elapsedRealtime();
+                cleanupOldApks(app, installed);
+                Release latest = fetchManifest(HTTP, MANIFEST_URL);
+                if (latest.versionCode <= installed) {
+                    clearReady();
+                    return;
+                }
+                File target = apkFile(app, latest.versionCode);
+                if (!target.isFile() || !matchesSha256(target, latest.sha256)) {
+                    downloadVerified(HTTP, latest, target);
+                }
+                readyRelease = latest;
+                readyApk = target;
+                cleanupOldApks(app, latest.versionCode - 1);
+                Log.i("SecretaryFlow", "update_bg_ready code=" + latest.versionCode + " name=" + latest.versionName);
+                if (Build.VERSION.SDK_INT >= 31
+                        && app.getPackageManager().canRequestPackageInstalls()
+                        && !SecretaryCallService.ongoing()
+                        && PhoneService.current() == null) {
+                    commitSilentInstall(app, target, true, () -> {});
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.i("SecretaryFlow", "update_bg_check_failed err=" + e.getClass().getSimpleName());
+            } finally {
+                inFlight = false;
+                if (done != null) done.run();
+            }
+        });
+    }
+
+    static void onInstallFinished(boolean success) {
+        installing = false;
+        if (success) clearReady();
     }
 
     static Intent buildInstallIntent(Context context, File apk) {

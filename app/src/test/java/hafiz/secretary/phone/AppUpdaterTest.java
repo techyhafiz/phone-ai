@@ -3,6 +3,8 @@ package hafiz.secretary.phone;
 import static org.junit.Assert.*;
 import android.app.Application;
 import android.content.Intent;
+import android.content.pm.PackageInstaller;
+import static org.robolectric.Shadows.shadowOf;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -104,5 +106,38 @@ public class AppUpdaterTest {
                 fakeHttp(java.util.Map.of(apkUrl, apkBytes)), badRelease, corruptTarget));
         assertFalse(corruptTarget.exists());
         assertFalse(new File(corruptTarget.getParentFile(), corruptTarget.getName() + ".part").exists());
+    }
+
+    @Test public void sessionParamsEnableZeroTapSelfUpdateOnApi31Plus() throws Exception {
+        PackageInstaller.SessionParams params = AppUpdater.createSessionParams(app, 1024L);
+        java.lang.reflect.Field pkgField = PackageInstaller.SessionParams.class.getField("appPackageName");
+        assertEquals(app.getPackageName(), pkgField.get(params));
+        java.lang.reflect.Field actionField = PackageInstaller.SessionParams.class.getField("requireUserAction");
+        assertEquals(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED, actionField.getInt(params));
+        int sessionId = app.getPackageManager().getPackageInstaller().createSession(params);
+        assertTrue(sessionId > 0);
+        app.getPackageManager().getPackageInstaller().abandonSession(sessionId);
+    }
+
+    @Test public void updateInstallReceiverLaunchesConfirmationOnlyInForeground() {
+        UpdateInstallReceiver receiver = new UpdateInstallReceiver();
+        Intent confirm = new Intent("com.example.CONFIRM_INSTALL");
+
+        Intent bg = new Intent();
+        bg.putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION);
+        bg.putExtra(UpdateInstallReceiver.EXTRA_BACKGROUND, true);
+        bg.putExtra(Intent.EXTRA_INTENT, confirm);
+        receiver.onReceive(app, bg);
+        assertNull("Background callback must never launch an activity", shadowOf(app).getNextStartedActivity());
+
+        Intent fg = new Intent();
+        fg.putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION);
+        fg.putExtra(UpdateInstallReceiver.EXTRA_BACKGROUND, false);
+        fg.putExtra(Intent.EXTRA_INTENT, confirm);
+        receiver.onReceive(app, fg);
+        Intent launched = shadowOf(app).getNextStartedActivity();
+        assertNotNull("Foreground callback must fall back to confirmation prompt", launched);
+        assertEquals("com.example.CONFIRM_INSTALL", launched.getAction());
+        assertTrue((launched.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
     }
 }

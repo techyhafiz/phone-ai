@@ -176,6 +176,7 @@ public final class MainActivity extends Page {
         screen.addView(root);
         buildFavorites(screen);
         content(screen);
+        UpdateJobService.schedule(getApplicationContext());
         if (state == null) {
             intent(getIntent());
         } else {
@@ -432,9 +433,15 @@ public final class MainActivity extends Page {
                 updateAction.setVisibility(View.GONE);
                 updateBanner.setVisibility(View.VISIBLE);
             }
+            case INSTALLING -> {
+                updateLabel.setText("Installing update " + release.versionName + "…");
+                updateAction.setVisibility(View.GONE);
+                updateBanner.setVisibility(View.VISIBLE);
+            }
             case READY -> {
-                updateLabel.setText("Update " + release.versionName + " ready");
-                updateAction.setVisibility(View.VISIBLE);
+                boolean silent = Build.VERSION.SDK_INT >= 31 && getPackageManager().canRequestPackageInstalls();
+                updateLabel.setText(silent ? "Installing update " + release.versionName + "…" : "Update " + release.versionName + " ready");
+                updateAction.setVisibility(silent ? View.GONE : View.VISIBLE);
                 updateBanner.setVisibility(View.VISIBLE);
                 if (resumed && (manual || AppUpdater.shouldAutoPrompt(release))) {
                     AppUpdater.install(this, apk, release);
