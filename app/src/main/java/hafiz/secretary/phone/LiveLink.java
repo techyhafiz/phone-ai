@@ -1,0 +1,613 @@
+package hafiz.secretary.phone;
+
+import static hafiz.secretary.phone.SecretaryPrompt.*;
+import android.os.*;
+import android.graphics.*;
+import android.util.Base64;
+import android.util.Log;
+import java.io.IOException;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+import okhttp3.*;
+import org.json.*;
+
+final class LiveLink implements CallAudio.Input {
+    private static final String HOST = "generativelanguage.googleapis.com";
+    private static final String BIDI = "wss://" + HOST + "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+    private static final String INTERACTIONS = "wss://" + HOST + "/v1beta/interactions/live";
+    private final OkHttpClient client, ocrClient;
+    private final WebSocket.Factory sockets;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final SecretaryActivity ui;
+    private final String key;
+    private volatile Socket voice, transcription;
+    private volatile boolean closed, held;
+    private long cardTime=-2000;
+    private int cardGeneration;
+    private static final long AUDIO_DROP_QUEUE_BYTES = 32_768;
+    private static final long AUDIO_FAIL_QUEUE_BYTES = 131_072;
+    private static final long CONTROL_FAIL_QUEUE_BYTES = 262_144;
+    private static final int MAX_CONSECUTIVE_DROPPED_AUDIO = 35;
+    static final int OCR_TIMEOUT_SECONDS = 180;
+    private static final String SILENCE=Base64.encodeToString(new byte[6400],Base64.NO_WRAP);
+    private boolean started, resuming;
+    private int model, retries, stallReconnects;
+    private long userSpokeAt;
+    private boolean stallFlushed;
+    private Call activePhoto;
+
+    LiveLink(SecretaryActivity ui, String key) { this(ui,key,new OkHttpClient.Builder()); }
+    LiveLink(SecretaryActivity ui, String key, OkHttpClient.Builder transport) {
+        this(ui,key,transport,null);
+    }
+    LiveLink(SecretaryActivity ui, String key, OkHttpClient.Builder transport, WebSocket.Factory sockets) {
+        this.ui=ui;
+        this.key=key;
+        // Bounded writeTimeout ensures stalled Wi-Fi sockets fail cleanly instead of freezing
+        // OkHttp's WebSocket writer thread and bursting queued frames minutes later.
+        client=transport.connectTimeout(10,TimeUnit.SECONDS).writeTimeout(8,TimeUnit.SECONDS)
+                .readTimeout(0,TimeUnit.SECONDS).pingInterval(15,TimeUnit.SECONDS)
+                .followRedirects(false).followSslRedirects(false).build();
+        this.sockets=sockets==null ? client : sockets;
+        // Each model gets a fresh 180s deadline, sharing the connection pool with the voice client.
+        ocrClient=client.newBuilder().callTimeout(OCR_TIMEOUT_SECONDS,TimeUnit.SECONDS)
+                .connectTimeout(30,TimeUnit.SECONDS).writeTimeout(60,TimeUnit.SECONDS)
+                .readTimeout(OCR_TIMEOUT_SECONDS,TimeUnit.SECONDS).build();
+    }
+    private Request.Builder auth(String url) { return new Request.Builder().url(url).header("x-goog-api-key",key); }
+    DraftReview reviewer() { return new DraftReview(client,key); }
+    void open() {
+        transcription = new Socket(true);
+        transcription.connect();
+        connectVoice();
+    }
+    private void ready() {
+        if (!readyForCallAudio()) return;
+        if (!started) { started=true; ui.connected(); }
+        else if (ui.waitingForCallAudio()) ui.connected();
+        else ui.status("Listening");
+    }
+    boolean readyForCallAudio() {
+        return !closed && !held && voice!=null && voice.ready && transcription!=null && transcription.ready;
+    }
+    boolean isDuplex() {
+        Socket v=voice;
+        return v!=null && v.duplex;
+    }
+    void noteUserSpeech() {
+        if (closed || held) return;
+        userSpokeAt=SystemClock.elapsedRealtime();
+        stallFlushed=false;
+        main.removeCallbacks(voiceWatchdog);
+        main.postDelayed(voiceWatchdog,10000);
+    }
+    void clearVoiceWatchdog() {
+        userSpokeAt=0;
+        stallFlushed=false;
+        main.removeCallbacks(voiceWatchdog);
+    }
+    private final Runnable voiceWatchdog=new Runnable() {
+        @Override public void run() {
+            if (closed || held || userSpokeAt==0) return;
+            Socket v=voice;
+            if (v==null || !v.ready) return;
+            if (!ui.canExpectVoiceReply()) { clearVoiceWatchdog(); return; }
+            long silentMs=SystemClock.elapsedRealtime()-userSpokeAt;
+            if (!stallFlushed && silentMs>=9500) {
+                stallFlushed=true;
+                // Flush server-side cached audio stream so stuck automatic VAD commits immediately.
+                // Source: https://aistudio.google.com/docs/live-api/capabilities.md#use-automatic-vad
+                Log.i("SecretaryFlow","voice_stall_flush silentMs="+silentMs+" model="+v.name);
+                if (!v.duplex) v.postControl(obj("realtimeInput",obj("audioStreamEnd",true)));
+                main.postDelayed(this,8500);
+                return;
+            }
+            if (silentMs>=17500) {
+                Log.i("SecretaryFlow","voice_stall_reconnect silentMs="+silentMs+" model="+v.name+" count="+stallReconnects);
+                clearVoiceWatchdog();
+                if (stallReconnects++ < 2) {
+                    v.stop();
+                    ui.connectionChanged();
+                    resuming=started;
+                    connectVoice();
+                } else {
+                    failed(v);
+                }
+            }
+        }
+    };
+    private void connectVoice() {
+        if (closed) return;
+        if (held) { ui.expired(); return; }
+        ui.status("Connecting…");
+        voice = new Socket(false);
+        voice.connect();
+    }
+    private void renew(Socket previous) {
+        if (closed || previous != transcription) return;
+        if (held) { ui.expired(); return; }
+        if (!previous.stopped) {
+            previous.stop();
+            ui.transcriptionGap();
+        }
+        transcription = new Socket(true);
+        transcription.connect();
+    }
+    private void failed(Socket s) {
+        if (closed || !s.current()) return;
+        s.stop();
+        if (held) { ui.expired(); return; }
+        if (s.stt) {
+            // Invalidate pending approvals immediately, even during the reconnect delay.
+            ui.transcriptionGap();
+            if (++retries > 5) { ui.failure("Transcription unavailable. Check your key, connection or quota."); return; }
+            ui.status("Reconnecting transcription…");
+            main.postDelayed(() -> renew(s), 500);
+        } else {
+            clearVoiceWatchdog();
+            ui.connectionChanged();
+            if (++model >= LIVE.length) { ui.failure("Voice unavailable. Check your key, connection or quota."); return; }
+            resuming = started;
+            connectVoice();
+        }
+    }
+    @Override public void error() { main.post(() -> { if (!closed && !held) ui.audioLost(); }); }
+
+    @Override public synchronized void send(byte[] pcm) {
+        Socket v=voice, t=transcription;
+        if (closed || held || v==null || !v.ready) return;
+        if (t==null || !t.ready) {
+            if (v.duplex) v.audio(Base64.encodeToString(new byte[pcm.length], Base64.NO_WRAP));
+            return;
+        }
+        String encoded = Base64.encodeToString(pcm,Base64.NO_WRAP);
+        t.audio(encoded);
+        v.audio(encoded);
+    }
+    private final Runnable keepAlive=new Runnable() {
+        @Override public void run() {
+            if (closed || !held) return;
+            if (voice!=null && voice.ready) voice.audio(SILENCE);
+            if (transcription!=null && transcription.ready) transcription.audio(SILENCE);
+            main.postDelayed(this,200);
+        }
+    };
+    synchronized void hold() {
+        if (closed || held) return;
+        held=true;
+        cardGeneration++;
+        clearVoiceWatchdog();
+        cancelPhoto();
+        keepAlive.run();
+    }
+    synchronized boolean resume() {
+        if (closed || !held || voice==null || !voice.ready || transcription==null || !transcription.ready) return false;
+        main.removeCallbacks(keepAlive);
+        cardGeneration++;
+        held=false;
+        return true;
+    }
+    // BidiGenerateContent clientContent turn with role="user" and turnComplete=true interrupts any
+    // stale generation and triggers an immediate reply even when the caller is completely silent.
+    // Source: https://aistudio.google.com/api-reference/live.md#BidiGenerateContentClientContent
+    // Source: https://aistudio.google.com/docs/live-api/capabilities.md#incremental-updates
+    private static JSONObject userTurn(String text) {
+        return obj("clientContent",obj("turns",array(obj("role","user","parts",array(obj("text",text)))),"turnComplete",true));
+    }
+    // Duplex accepts live JPEG frames but no mid-call text turns. Render only our
+    // fixed status cue. Never capture the display, a signature or an Android prompt.
+    void cue(String message) {
+        Socket v=voice;
+        if (closed || v==null || !v.ready) return;
+        int generation=++cardGeneration;
+        String event="SECRETARY APP EVENT\n"+message;
+        Log.i("SecretaryFlow","cue_send duplex="+v.duplex+" len="+message.length());
+        if (!v.duplex) {
+            v.postControl(userTurn(event));
+            return;
+        }
+        main.postDelayed(() -> {
+            if (generation!=cardGeneration || !v.current()) return;
+            android.text.TextPaint paint=new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(Color.BLACK);
+            int size=38;
+            android.text.StaticLayout layout;
+            do {
+                paint.setTextSize(size);
+                layout=android.text.StaticLayout.Builder.obtain(event,0,event.length(),paint,896).build();
+                size-=4;
+            } while (layout.getHeight()>560 && size>=22);
+            int height=Math.max(360,Math.min(640,layout.getHeight()+56));
+            Bitmap frame=Bitmap.createBitmap(960,height,Bitmap.Config.ARGB_8888);
+            frame.eraseColor(Color.WHITE);
+            Canvas canvas=new Canvas(frame);
+            canvas.translate(32,28);
+            layout.draw(canvas);
+            java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+            frame.compress(Bitmap.CompressFormat.JPEG,92,bytes);
+            frame.recycle();
+            cardTime=SystemClock.elapsedRealtime();
+            v.postControl(obj("event_type","input.video.append","mime_type","image/jpeg",
+                    "data",Base64.encodeToString(bytes.toByteArray(),Base64.NO_WRAP)));
+        },Math.max(0,cardTime+1050-SystemClock.elapsedRealtime()));
+    }
+    void close() {
+        if (closed) return;
+        closed=true;
+        main.removeCallbacksAndMessages(null);
+        if (voice!=null) voice.stop();
+        if (transcription!=null) transcription.stop();
+        // Evicting idle TLS sockets closes network FDs and must not run on the main thread.
+        Thread cleanup=new Thread(() -> {
+            client.dispatcher().cancelAll();
+            client.connectionPool().evictAll();
+            client.dispatcher().executorService().shutdown();
+        },"LiveLink close");
+        cleanup.setDaemon(true);
+        cleanup.start();
+    }
+
+    private final class Socket extends WebSocketListener {
+        final boolean stt, duplex;
+        volatile boolean ready, stopped;
+        WebSocket ws;
+        final String name;
+        private int droppedAudio;
+        Socket(boolean stt) {
+            this.stt=stt;
+            name=stt ? TRANSCRIBE : LIVE[model];
+            duplex=!stt && "gemini-live-duplex-1".equals(name);
+        }
+        boolean current() { return !closed && !stopped && this==(stt ? transcription : voice); }
+        void connect() {
+            ws=sockets.newWebSocket(auth(duplex?INTERACTIONS:BIDI).build(),this);
+            main.postDelayed(() -> { if (!ready) failed(this); },18000);
+        }
+        void postControl(JSONObject payload) {
+            if (!current()) return;
+            if (!ws.send(payload.toString()) || ws.queueSize()>CONTROL_FAIL_QUEUE_BYTES) {
+                Log.i("SecretaryFlow","ws_control_fail stt="+stt+" model="+name+" q="+ws.queueSize());
+                main.post(() -> failed(this));
+            }
+        }
+        // Drop stale audio frames when outbound WebSocket backpressure exceeds ~0.7s so voice
+        // never queues for minutes and bursts later; reconnect cleanly if backpressure persists.
+        void postAudio(JSONObject payload) {
+            if (!current()) return;
+            long queued=ws.queueSize();
+            if (queued>AUDIO_FAIL_QUEUE_BYTES) {
+                Log.i("SecretaryFlow","ws_audio_overflow stt="+stt+" model="+name+" q="+queued);
+                main.post(() -> failed(this));
+                return;
+            }
+            if (queued>AUDIO_DROP_QUEUE_BYTES) {
+                if (++droppedAudio==1 || droppedAudio%10==0)
+                    Log.i("SecretaryFlow","ws_audio_drop stt="+stt+" model="+name+" q="+queued+" drops="+droppedAudio);
+                if (droppedAudio>=MAX_CONSECUTIVE_DROPPED_AUDIO) main.post(() -> failed(this));
+                return;
+            }
+            droppedAudio=0;
+            if (!ws.send(payload.toString())) main.post(() -> failed(this));
+        }
+        @Override public void onOpen(WebSocket socket, Response response) {
+            main.post(() -> {
+                if (!current()) return;
+                if (stt) {
+                    postControl(obj("setup",obj("model","models/"+name,"generationConfig",obj("responseModalities",array("TEXT")),
+                        "inputAudioTranscription",obj("mode","VERBATIM","customVocabulary",
+                            array(SecretaryStore.SOCIETY, SecretaryStore.SIGNER,"हडपसर","भोरी पडळ","गृहरचना","पुनर्विकास","थकबाकी")))));
+                    return;
+                }
+                String prompt=system(ui.snapshot(),resuming);
+                if (duplex) {
+                    // Append official verbatim BC=LOW + INT=LOW steering blocks for Duplex 1 fallback.
+                    // Source: https://aistudio.google.com/docs/live-api/duplex.md#tuning-duplex-behavior
+                    postControl(obj("event_type","interaction.create","model",name,"store",false,
+                            "system_instruction",prompt+"\n\n"+DUPLEX_KNOBS,
+                            "tools",tools(true),"generation_config",obj("thinking_level","low")));
+                } else {
+                    // BidiGenerateContent setup for gemini-live-1 (default MINIMAL thinking, 70+ languages) and gemini-4-live.
+                    // Configure automatic VAD with LOW sensitivity + 700ms silence and sliding-window context compression.
+                    // Source: https://aistudio.google.com/docs/live-api/capabilities.md#configure-automatic-vad
+                    // Source: https://aistudio.google.com/docs/live-api/session-management.md#context-window-compression
+                    postControl(obj("setup",obj("model","models/"+name,"generationConfig",obj("responseModalities",array("AUDIO")),
+                            "outputAudioTranscription",obj(),
+                            "realtimeInputConfig",obj("automaticActivityDetection",obj(
+                                    "disabled",false,
+                                    "startOfSpeechSensitivity","START_SENSITIVITY_LOW",
+                                    "endOfSpeechSensitivity","END_SENSITIVITY_LOW",
+                                    "prefixPaddingMs",300,
+                                    "silenceDurationMs",700)),
+                            "contextWindowCompression",obj("slidingWindow",obj()),
+                            "systemInstruction",obj("parts",array(obj("text",prompt))),"tools",tools(false))));
+                }
+            });
+        }
+        void audio(String b64) {
+            postAudio(duplex ? obj("event_type","input.audio.append","data",b64)
+                    : obj("realtimeInput",obj("audio",obj("mimeType","audio/pcm;rate=16000","data",b64))));
+        }
+        @Override public void onMessage(WebSocket socket,okio.ByteString data) { onMessage(socket,data.utf8()); }
+        @Override public void onMessage(WebSocket socket,String raw) {
+            // Parse JSON and decode base64 PCM on OkHttp's reader thread to keep the main UI thread jitter-free.
+            final JSONObject parsed;
+            final java.util.List<byte[]> pcmChunks;
+            try {
+                parsed=new JSONObject(raw);
+                pcmChunks=extractAudio(parsed);
+            } catch (JSONException | IllegalArgumentException invalid) {
+                main.post(() -> { if (current()) failed(this); });
+                return;
+            }
+            main.post(() -> {
+                if (!current()) return;
+                try { receive(parsed,pcmChunks); }
+                catch (JSONException | IllegalArgumentException invalid) { failed(this); }
+            });
+        }
+        private java.util.List<byte[]> extractAudio(JSONObject event) throws JSONException {
+            if (stt) return java.util.Collections.emptyList();
+            java.util.List<byte[]> out=null;
+            if ("output.audio.append".equals(event.optString("event_type"))) {
+                String data=event.optString("data");
+                if (!data.isEmpty()) {
+                    byte[] pcm=Base64.decode(data,Base64.DEFAULT);
+                    if (!isLeadingSilence(pcm)) { out=new java.util.ArrayList<>(1); out.add(pcm); }
+                }
+            }
+            JSONObject content=event.optJSONObject("serverContent");
+            if (content!=null) {
+                JSONObject turn=content.optJSONObject("modelTurn");
+                if (turn!=null) {
+                    JSONArray parts=turn.optJSONArray("parts");
+                    for (int i=0;parts!=null && i<parts.length();i++) {
+                        JSONObject block=parts.getJSONObject(i).optJSONObject("inlineData");
+                        if (block!=null) {
+                            String data=block.optString("data");
+                            if (!data.isEmpty()) {
+                                byte[] pcm=Base64.decode(data,Base64.DEFAULT);
+                                if (!isLeadingSilence(pcm)) {
+                                    if (out==null) out=new java.util.ArrayList<>(2);
+                                    out.add(pcm);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return out==null ? java.util.Collections.emptyList() : out;
+        }
+        private boolean isLeadingSilence(byte[] pcm) {
+            if (pcm.length==0) return true;
+            if (pcm.length>4) return false;
+            for (byte b:pcm) if (b!=0) return false;
+            return true;
+        }
+        private final java.util.Map<String,String> transcriptSources=new java.util.HashMap<>();
+        void receive(JSONObject event,java.util.List<byte[]> pcmChunks) throws JSONException {
+            String type=event.optString("event_type");
+            if (event.has("error") || event.has("goAway") || type.equals("error") ||
+                    type.equals("interaction.requires_reconnection") || type.equals("interaction.completed")) {
+                Log.i("SecretaryFlow","socket_event_fail stt="+stt+" model="+name+" type="+type);
+                failed(this);
+                return;
+            }
+            if (!ready && (event.has("setupComplete") || type.equals("interaction.created") || type.equals("interaction.connected"))) {
+                ready=true;
+                Log.i("SecretaryFlow","socket_ready stt="+stt+" model="+name);
+                if (stt) {
+                    retries=0;
+                    LiveLink.this.ready();
+                    main.postDelayed(() -> renew(this), 560000);
+                } else {
+                    stallReconnects=0;
+                    if (!duplex) postControl(userTurn(resuming ?
+                        "Connection restored. Continue using the supplied current state." : "Start with the requested greeting now."));
+                    LiveLink.this.ready();
+                }
+                return;
+            }
+            JSONObject content = event.optJSONObject("serverContent");
+            if (stt) {
+                if (held || content==null) return;
+                JSONObject partial=content.optJSONObject("interimInputTranscription");
+                if (content.has("interimInputTranscription")) {
+                    String partialText=partial==null?"":partial.optString("text").trim();
+                    if (!partialText.isEmpty()) ui.interim(partialText);
+                }
+                JSONObject finalText=content.optJSONObject("inputTranscription");
+                if (finalText!=null) {
+                    String words=finalText.optString("text").trim();
+                    if (!words.isEmpty()) {
+                        retries=0;
+                        ui.transcript(words);
+                    } else ui.interimDone();
+                } else if (content.optBoolean("turnComplete") || content.optBoolean("generationComplete")) {
+                    ui.interimDone();
+                }
+                return;
+            }
+            // Any response activity from voice clears the silent-stall watchdog.
+            if (!pcmChunks.isEmpty() || type.equals("function_call") || event.has("toolCall")
+                    || (content!=null && (content.has("outputTranscription") || content.optBoolean("turnComplete")))) {
+                clearVoiceWatchdog();
+            }
+            // Live Interactions emits output.transcript.* for BOTH source="user" and source="model".
+            // Track transcript_id -> source and only feed model speech to assistantText() so user commands
+            // are never mistaken for assistant echo.
+            // Source: https://aistudio.google.com/docs/live-api/live-interactions.md#server-events
+            if (type.equals("output.transcript.start")) {
+                String tid=event.optString("transcript_id");
+                if (!tid.isEmpty()) transcriptSources.put(tid,event.optString("source","model"));
+            } else if (type.equals("output.transcript.stop")) {
+                transcriptSources.remove(event.optString("transcript_id"));
+            } else if (type.equals("output.transcript.delta")) {
+                String tid=event.optString("transcript_id");
+                String src=event.optString("source",tid.isEmpty() ? "model" : transcriptSources.getOrDefault(tid,"model"));
+                if ("model".equals(src) && !"interim".equals(event.optString("transcription_type"))) {
+                    clearVoiceWatchdog();
+                    ui.assistantText(event.optString("delta",event.optString("text")));
+                }
+            }
+            if (type.equals("output.interrupted")) ui.interrupted();
+            for (byte[] pcm:pcmChunks) ui.play(pcm);
+            if (type.equals("output.audio.stop") || (type.equals("interaction.status_update") && "idle".equals(event.optString("status"))))
+                ui.assistantTurnDone();
+            if (type.equals("function_call")) invoke(event);
+            if (content!=null) {
+                if (content.optBoolean("interrupted")) ui.interrupted();
+                JSONObject spoken=content.optJSONObject("outputTranscription");
+                if (spoken!=null) ui.assistantText(spoken.optString("text"));
+                if (content.optBoolean("turnComplete")) ui.assistantTurnDone();
+            }
+            JSONObject cancel = event.optJSONObject("toolCallCancellation");
+            if (cancel!=null) {
+                JSONArray ids=cancel.optJSONArray("ids");
+                for (int i=0; ids!=null && i<ids.length();i++) cancelled.add(ids.optString(i));
+                ui.interrupted();
+            }
+            JSONObject tc=event.optJSONObject("toolCall");
+            if (tc!=null) {
+                JSONArray calls=tc.getJSONArray("functionCalls");
+                for (int i=0;i<calls.length();i++) invoke(calls.getJSONObject(i));
+            }
+        }
+        private final java.util.Set<String> cancelled=new java.util.HashSet<>();
+        private final java.util.Set<String> handled=new java.util.LinkedHashSet<>();
+        void invoke(JSONObject event) throws JSONException {
+            String id=event.getString(duplex?"call_id":"id");
+            if (cancelled.contains(id) || !handled.add(id)) return;
+            if (handled.size()>256) handled.remove(handled.iterator().next());
+            String function=event.getString("name");
+            Log.i("SecretaryFlow","tool_call name="+function+" model="+name);
+            String key=duplex?"arguments":"args";
+            JSONObject args=event.optJSONObject(key);
+            if (args==null) args=new JSONObject(event.optString(key,"{}"));
+            Consumer<JSONObject> reply=result -> {
+                if (!current() || cancelled.contains(id)) {
+                    if ("photo".equals(function)) {
+                        if (result.has("document_text")) {
+                            LiveLink.this.cue("PHOTO READ COMPLETE. Call read_context now to read photo_text. Tell the caller what you read in their language and clarify any [?] before writing.");
+                        } else if (result.has("error")) {
+                            LiveLink.this.cue("PHOTO FAILED. Tell the caller briefly that the photo could not be read and offer to retry or dictate.");
+                        }
+                    } else if ("write_word".equals(function) && result.has("selected_detail")) {
+                        LiveLink.this.cue("HANDWRITTEN INPUT CONFIRMED. Call read_context now to read selected_detail and the current draft. Check whether it fixes something in the notice or is a new addition, ask briefly if unclear, then apply with write_notice.");
+                    }
+                    return;
+                }
+                if (duplex) postControl(obj("event_type","function_result","call_id",id,"name",function,
+                        "is_error",result.has("error"),"result",result));
+                else {
+                    // Use scheduling=INTERRUPT for NON_BLOCKING functions so critical tool results
+                    // immediately override stale speech.
+                    // Source: https://aistudio.google.com/docs/live-api/tools.md#async-function-calling
+                    JSONObject resp=obj("name",function,"id",id,"response",result);
+                    if (isNonBlocking(function)) {
+                        try { resp.put("scheduling","INTERRUPT"); } catch (JSONException ignored) {}
+                    }
+                    postControl(obj("toolResponse",obj("functionResponses",array(resp))));
+                }
+            };
+            if (held) reply.accept(obj("paused",true,"instruction","Phone call. Stay silent. No actions."));
+            else ui.tool(function,args,reply);
+        }
+        @Override public void onFailure(WebSocket socket,Throwable error, Response response) {
+            Log.i("SecretaryFlow","ws_failure stt="+stt+" model="+name+" err="+(error==null?"null":error.getClass().getSimpleName()));
+            main.post(() -> failed(this));
+        }
+        @Override public void onClosing(WebSocket socket,int code,String reason) {
+            Log.i("SecretaryFlow","ws_closing stt="+stt+" model="+name+" code="+code);
+            main.post(() -> failed(this));
+        }
+        @Override public void onClosed(WebSocket socket,int code,String reason) {
+            Log.i("SecretaryFlow","ws_closed stt="+stt+" model="+name+" code="+code);
+            main.post(() -> failed(this));
+        }
+        void stop() {
+            if (stopped) return;
+            ready=false;
+            if (duplex && ws!=null) ws.send(obj("event_type","interaction.cancel").toString());
+            stopped=true;
+            if (ws!=null) ws.close(1000,"end");
+        }
+    }
+
+    void cancelPhoto() {
+        if (activePhoto!=null) activePhoto.cancel();
+        activePhoto=null;
+    }
+    void photo(byte[] bytes, Consumer<String> done) {
+        recognize(bytes,PHOTO,done);
+    }
+    void word(byte[] bytes, Consumer<String> done) {
+        recognize(bytes,WORD,done);
+    }
+    private void recognize(byte[] bytes,String prompt,Consumer<String> done) {
+        cancelPhoto();
+        String image=Base64.encodeToString(bytes,Base64.NO_WRAP);
+        // Set thinkingLevel="low" for OCR so gemini-4-hydrogen / gemini-helium don't stall on default HIGH thinking.
+        // Source: https://aistudio.google.com/docs/thinking
+        String body=obj("contents",array(obj("parts",array(obj("text",prompt),
+                obj("inlineData",obj("mimeType","image/jpeg","data",image))))),
+                "generationConfig",obj("thinkingConfig",obj("thinkingLevel","low"))).toString();
+        readPhoto(body,0,done);
+    }
+    private void readPhoto(String json,int index,Consumer<String> done) {
+        if (closed) return;
+        if (index==OCR.length) {
+            Log.i("SecretaryFlow","ocr_exhausted");
+            done.accept("");
+            return;
+        }
+        String modelName=OCR[index];
+        long started=SystemClock.elapsedRealtime();
+        Log.i("SecretaryFlow","ocr_start model="+modelName+" idx="+index+" payloadBytes="+json.length());
+        Call call=ocrClient.newCall(auth("https://"+HOST+"/v1beta/models/"+modelName+":generateContent")
+                .post(RequestBody.create(json,MediaType.get("application/json; charset=utf-8"))).build());
+        activePhoto=call;
+        call.enqueue(new Callback() {
+            @Override public void onFailure(Call call,IOException ex) {
+                long ms=SystemClock.elapsedRealtime()-started;
+                Log.i("SecretaryFlow","ocr_fail model="+modelName+" err="+(ex==null?"null":ex.getClass().getSimpleName())+" ms="+ms);
+                next("");
+            }
+            @Override public void onResponse(Call call,Response response) {
+                StringBuilder text=new StringBuilder();
+                String finish="";
+                String apiStatus="";
+                try (response) {
+                    String raw=response.body()==null ? "" : response.body().string();
+                    if (response.isSuccessful() && !raw.isEmpty()) {
+                        JSONObject result=new JSONObject(raw).getJSONArray("candidates").getJSONObject(0);
+                        finish=result.optString("finishReason","STOP");
+                        if ("STOP".equals(finish) || "MAX_TOKENS".equals(finish)) {
+                            JSONArray parts=result.getJSONObject("content").getJSONArray("parts");
+                            for (int i=0;i<parts.length();i++) if (!parts.getJSONObject(i).optBoolean("thought"))
+                                text.append(parts.getJSONObject(i).optString("text"));
+                        }
+                    } else if (!raw.isEmpty()) {
+                        JSONObject err=new JSONObject(raw).optJSONObject("error");
+                        if (err!=null) apiStatus=err.optString("status","");
+                    }
+                    long ms=SystemClock.elapsedRealtime()-started;
+                    Log.i("SecretaryFlow","ocr_http model="+modelName+" code="+response.code()+" ms="+ms
+                            +" finish="+finish+" len="+text.length()+(apiStatus.isEmpty()?"":" status="+apiStatus));
+                } catch (JSONException | IOException e) {
+                    text.setLength(0);
+                    long ms=SystemClock.elapsedRealtime()-started;
+                    Log.i("SecretaryFlow","ocr_parse_err model="+modelName+" err="+e.getClass().getSimpleName()+" ms="+ms);
+                }
+                next(text.toString().trim());
+            }
+            void next(String result) {
+                main.post(() -> {
+                    if (closed || activePhoto!=call) return;
+                    activePhoto=null;
+                    if (result.isEmpty()) readPhoto(json,index+1,done);
+                    else done.accept(result);
+                });
+            }
+        });
+    }
+}

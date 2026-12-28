@@ -1,0 +1,41 @@
+name: Signed upgrade verification
+on:
+  push:
+    branches: [distribution/phone-1.0.6]
+name: Android checks
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify signatures and hashes
+        working-directory: distribution
+        run: |
+          set -euo pipefail
+          for build in 1.0.5 1.0.6; do
+            sha256sum --check "Phone-$build.apk.sha256"
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "Phone-$build.apk" | grep -F 'certificate SHA-256 digest: 9dda5cf187a977ea42fc532d3f04ecc4f3806950751bbf5de718ec862eff4905'
+          done
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: bash distribution/upgrade.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Phone-1.0.6
+          path: distribution/Phone-1.0.6.apk*

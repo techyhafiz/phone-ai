@@ -1,0 +1,107 @@
+name: Build and Release APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Restore signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64 repository secret." >&2
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.keystore"
+
+      - name: Compute release version
+        id: ver
+        run: |
+          BASE_CODE=$(sed -n "s/^[[:space:]]*def baseVersionCode = \([0-9][0-9]*\).*/\1/p" app/build.gradle)
+          BASE_NAME=$(sed -n "s/^[[:space:]]*def baseVersionName = '\([^']*\)'.*/\1/p" app/build.gradle)
+          if [ -z "$BASE_CODE" ] || [ -z "$BASE_NAME" ]; then
+            echo "Could not read baseVersionCode/baseVersionName from app/build.gradle" >&2
+            exit 1
+          fi
+          BUILD_NUM="${{ github.run_number }}"
+          VERSION_CODE=$((BASE_CODE + BUILD_NUM))
+          VERSION_NAME="${BASE_NAME}.${BUILD_NUM}"
+          TAG="v${VERSION_NAME}"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Building $TAG (versionCode=$VERSION_CODE)"
+
+      - name: Run unit tests and build preview APK
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug \
+            -PsecretaryPreview \
+            -PbuildNumber=${{ steps.ver.outputs.build_num }} \
+            -PkeystorePath="$RUNNER_TEMP/signing.keystore" \
+            --no-daemon
+
+      - name: Prepare release assets and update.json
+        env:
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p release-out
+          cp app/build/outputs/apk/debug/app-debug.apk release-out/Phone-AI.apk
+          SHA256=$(sha256sum release-out/Phone-AI.apk | awk '{print $1}')
+          NOTES=$(git log -1 --pretty=%s)
+          export SHA256 NOTES
+          python3 - <<'PY' > release-out/update.json
+          import json, os
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          print(json.dumps({
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "tag": tag,
+              "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/Phone-AI.apk",
+              "sha256": os.environ["SHA256"],
+              "notes": os.environ["NOTES"],
+          }, indent=2))
+          PY
+          cat release-out/update.json
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+        run: |
+          NOTES=$(git log -1 --pretty=%B)
+          gh release create "$TAG" release-out/Phone-AI.apk release-out/update.json \
+            --draft \
+            --target "${{ github.sha }}" \
+            --title "Phone AI $VERSION_NAME" \
+            --notes "$NOTES"
+          gh release edit "$TAG" --draft=false --latest

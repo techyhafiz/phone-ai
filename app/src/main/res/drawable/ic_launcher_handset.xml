@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="768" android:viewportHeight="768">
+    <!-- The central 72dp is the launcher's 512-unit mask. -->
+    <group android:translateX="128" android:translateY="128">
+        <path android:fillColor="#3378F6"
+            android:pathData="M112.5,133 C78,186 121,275 183,335 C243,394 329,432 379,399 L380,369 L305,339 L258,316 C235,298 214,277 196,254 L173,207 L143,132 Z" />
+        <path android:pathData="M112.5,133 C118,124 128,116 137,108 C154,92 177,94 193,110 L229,146 C246,162 245,180 230,195 L198,224 Q185.5,237 196,254 C165,219 137,180 112.5,133 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="145" android:startY="189"
+                    android:endX="195" android:endY="139"
+                    android:startColor="#418EF9" android:endColor="#AAABFF" />
+            </aapt:attr>
+        </path>
+        <path android:pathData="M258,316 Q275,326.5 288,314 L317,282 C332,267 350,266 366,283 L402,319 C418,335 420,358 404,375 C396,384 388,393 379,399 C332,375 293,347 258,316 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="323" android:startY="367"
+                    android:endX="373" android:endY="317"
+                    android:startColor="#418EF9" android:endColor="#AAABFF" />
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

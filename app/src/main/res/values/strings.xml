@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name" translatable="false">Phone</string>
+    <string name="check_number">Check number</string>
+    <string name="word_pad_prompt">बोटाने नाव किंवा शब्द लिहा</string>
+    <string name="word_pad_erase">खोडण्यासाठी बोट फिरवा</string>
+    <string name="word_pad_countdown">%1$s सेकंदांत आपोआप वाचेन…</string>
+    <string name="word_pad_empty">आधी पांढऱ्या जागेत लिहा</string>
+    <string name="word_pad_wait">वाचत आहे… साधारण एक मिनिट लागेल.</string>
+    <string name="word_pad_check">हा शब्द बरोबर वाचला का?</string>
+    <string name="word_pad_unclear">शब्द नीट कळला नाही. पुन्हा लिहा.</string>
+    <string name="word_pad_delayed">थोडा जास्त वेळ लागतोय. तुम्ही बोलू शकता.</string>
+    <string name="word_pad_failed">वाचता आलं नाही. परत लिहा.</string>
+    <string name="word_pad_bg_processing">जुना फोटो मागे वाचत आहे. तुम्ही नवीन लिहू शकता.</string>
+    <string name="word_pad_bg_ready">जुना शब्द: %1$s</string>
+    <string name="word_pad_use_old">वापरा</string>
+</resources>

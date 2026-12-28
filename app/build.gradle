@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+}
+
+def baseVersionCode = 12
+def baseVersionName = '1.1.4'
+def buildNum = project.hasProperty('buildNumber') ? project.property('buildNumber').toString().toInteger() : 0
+
+android {
+    namespace 'hafiz.secretary.phone'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'hafiz.secretary.phone'
+        minSdk 26
+        targetSdk 35
+        versionCode baseVersionCode + buildNum
+        versionName buildNum > 0 ? "${baseVersionName}.${buildNum}" : baseVersionName
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        manifestPlaceholders = [phoneLabel: '@string/app_name']
+    }
+    signingConfigs {
+        if (project.hasProperty('keystorePath')) {
+            ci {
+                storeFile file(project.property('keystorePath').toString())
+                storePassword project.hasProperty('keystorePass') ? project.property('keystorePass').toString() : 'android'
+                keyAlias project.hasProperty('keyAlias') ? project.property('keyAlias').toString() : 'androiddebugkey'
+                keyPassword project.hasProperty('keyPass') ? project.property('keyPass').toString() : 'android'
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            if (project.hasProperty('keystorePath')) {
+                signingConfig signingConfigs.ci
+            }
+            if (project.hasProperty('secretaryPreview')) {
+                // Keep the upgrade-compatible preview signing key, disable debugger access.
+                debuggable false
+                applicationIdSuffix '.preview'
+                manifestPlaceholders = [phoneLabel: 'Phone AI']
+            }
+        }
+    }
+    testOptions { unitTests.includeAndroidResources = true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'androidx.core:core:1.15.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}

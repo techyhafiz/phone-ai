@@ -1,0 +1,26 @@
+name: Attach signed Android release
+on:
+  push:
+    branches: [distribution/v1.0.0]
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify APK and attach only the three release assets to the draft
+        working-directory: distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check ExtraDialer-1.0.0.apk.sha256
+          echo 'a43e94527190adac8c2792e1604d0ebffd8d939136f8951d650da39a867f360f  ExtraDialer-1.0.0.apk' | sha256sum --check
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify ExtraDialer-1.0.0.apk
+          test "$(gh api repos/$GH_REPO/releases/499556816 --jq '.draft and .tag_name == "v1.0.0" and .target_commitish == "960937edbd6ea20d1f08fb7fec2b52371852736f"')" = true
+          gh release upload v1.0.0 --clobber ExtraDialer-1.0.0.apk ExtraDialer-1.0.0.apk.sha256 ExtraDialer-screens.png
