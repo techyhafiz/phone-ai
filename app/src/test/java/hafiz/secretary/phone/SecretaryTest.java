@@ -347,7 +347,9 @@ public class SecretaryTest {
         shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
         try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
             var a=controller.get();
-            org.robolectric.util.ReflectionHelpers.callInstanceMethod(a,"handoff",org.robolectric.util.ReflectionHelpers.ClassParameter.from(int.class,3));
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(a,"handoff",
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(int.class,3),
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class,""));
             a.interim("हॅलो");
             a.interrupted();
             a.transcript("हॅलो साहेब");
@@ -919,10 +921,13 @@ public class SecretaryTest {
             okio.Buffer buf=new okio.Buffer();
             chain.request().body().writeTo(buf);
             bodies.add(buf.readUtf8());
+            // 1: 503 on model[0]; 2: timeout on model[1]; 3: 400 on model[2] (with thinkingConfig);
+            // 4: 200 on model[2] plain retry (no thinkingConfig).
             if (requests.size()==2) throw new java.net.SocketTimeoutException();
-            String body=requests.size()==1 ? "{}" : "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"सभा\"}]}}]}";
+            int code=requests.size()==1 ? 503 : requests.size()==3 ? 400 : 200;
+            String body=code==200 ? "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"सभा\"}]}}]}" : "{}";
             return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
-                    .code(requests.size()==1?503:200).message("fixture")
+                    .code(code).message("fixture")
                     .body(okhttp3.ResponseBody.create(body,okhttp3.MediaType.get("application/json"))).build();
         });
         LiveLink link=new LiveLink(null,"local-only",builder);
@@ -933,13 +938,15 @@ public class SecretaryTest {
                 shadowOf(android.os.Looper.getMainLooper()).idle();
             }
             assertEquals(java.util.Collections.singletonList("सभा"),output);
-            assertEquals(3,requests.size());
+            assertEquals(4,requests.size());
             long expectedNanos=LiveLink.OCR_TIMEOUT_SECONDS*1_000_000_000L;
-            for (int i=0;i<3;i++) {
-                assertEquals("/v1beta/models/"+SecretaryPrompt.OCR[i]+":generateContent",requests.get(i));
-                assertEquals(expectedNanos,deadlines.get(i).longValue());
-                assertTrue("OCR payload must request low thinkingLevel",bodies.get(i).contains("\"thinkingLevel\":\"low\""));
-            }
+            assertEquals("/v1beta/models/"+SecretaryPrompt.OCR[0]+":generateContent",requests.get(0));
+            assertEquals("/v1beta/models/"+SecretaryPrompt.OCR[1]+":generateContent",requests.get(1));
+            assertEquals("/v1beta/models/"+SecretaryPrompt.OCR[2]+":generateContent",requests.get(2));
+            assertEquals("/v1beta/models/"+SecretaryPrompt.OCR[2]+":generateContent",requests.get(3));
+            for (int i=0;i<4;i++) assertEquals(expectedNanos,deadlines.get(i).longValue());
+            for (int i=0;i<3;i++) assertTrue("OCR payload must request uppercase LOW thinkingLevel",bodies.get(i).contains("\"thinkingLevel\":\"LOW\""));
+            assertFalse("Plain retry after HTTP 400 must omit thinkingConfig",bodies.get(3).contains("thinkingConfig"));
         } finally { link.close(); }
     }
 
@@ -1723,5 +1730,53 @@ public class SecretaryTest {
                 assertTrue(SecretaryStore.draft(app).contains("कुलकर्णी"));
             } finally { link.close(); }
         }
+    }
+
+    @Test @Config(shadows=LocalKey.class) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void marathiSignerNameAndNoDefaultDigitalReferenceUnlessExplicitlyRequested() throws Exception {
+        assertEquals("जी. ए. गोलांदाज",SecretaryStore.SIGNER);
+        // 1. Default letterhead (no explicit reference) must draw zero orange reference pixels on the left.
+        Letterhead noRef=new Letterhead(app,1,"28/12/2026","सूचना\nउद्या बैठक आहे.",false);
+        Bitmap blankRefBmp=Bitmap.createBitmap(612,792,Bitmap.Config.ARGB_8888);
+        blankRefBmp.eraseColor(android.graphics.Color.WHITE);
+        noRef.drawPage(new android.graphics.Canvas(blankRefBmp),0);
+        int orangeDefault=0;
+        for (int x=90;x<260;x++) for (int y=150;y<168;y++) {
+            int p=blankRefBmp.getPixel(x,y);
+            if (android.graphics.Color.red(p)-android.graphics.Color.blue(p)>50) orangeDefault++;
+        }
+        blankRefBmp.recycle();
+        assertEquals("Default letterhead must omit Digital/1 reference text",0,orangeDefault);
+
+        // 2. Explicit reference draws orange reference text on the left header.
+        Letterhead withRef=new Letterhead(app,1,"28/12/2026","सूचना\nउद्या बैठक आहे.",false,"२५/२०२६");
+        Bitmap refBmp=Bitmap.createBitmap(612,792,Bitmap.Config.ARGB_8888);
+        refBmp.eraseColor(android.graphics.Color.WHITE);
+        withRef.drawPage(new android.graphics.Canvas(refBmp),0);
+        int orangeExplicit=0;
+        for (int x=90;x<260;x++) for (int y=150;y<168;y++) {
+            int p=refBmp.getPixel(x,y);
+            if (android.graphics.Color.red(p)-android.graphics.Color.blue(p)>50) orangeExplicit++;
+        }
+        refBmp.recycle();
+        assertTrue("Explicit reference number must render in left header",orangeExplicit>25);
+
+        // 3. NoticeSession.setReference rejects unrequested / auto-invented Digital/N values and persists explicit ones.
+        SecretaryStore.draft(app,"सूचना");
+        NoticeSession s=new NoticeSession(app);
+        s.heard("उद्या बैठक आहे");
+        assertFalse(s.setReference(obj("ticket",s.read().optString("ticket"),"value","२५/२०२६")).isEmpty());
+        s.heard("संदर्भ क्रमांक टाका");
+        assertFalse(s.setReference(obj("ticket",s.read().optString("ticket"),"value","Digital/1")).isEmpty());
+        s.heard("संदर्भ क्रमांक २५/२०२६ टाका");
+        assertEquals("",s.setReference(obj("ticket",s.read().optString("ticket"),"value","संदर्भ क्रमांक: २५/२०२६")));
+        assertEquals("२५/२०२६",s.snapshot().optString("reference_number"));
+        assertEquals("२५/२०२६",SecretaryStore.draftReference(app));
+
+        int saved=SecretaryStore.save(app,s.draft,false,s.reference,() -> true,(layout,out) -> out.write(new byte[]{37,80,68,70}));
+        s.saved();
+        assertEquals("२५/२०२६",SecretaryStore.record(app,saved).optString("reference"));
+        assertEquals("",s.reference);
+        assertEquals("",SecretaryStore.draftReference(app));
     }
 }

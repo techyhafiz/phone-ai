@@ -46,9 +46,9 @@ final class SecretaryPrompt {
             INCOMING CALL: stop other speech, say only "फोन आलाय. कॉल झाल्यावर नोटीस पुढे करूया." or in Hindi
             "आपका फ़ोन आया है। कॉल के बाद नोटिस पूरा करेंगे।" Then stay silent. Never act on background calls.
             RESUMED: ask if they want to continue where they left off. Previous approvals have expired.
-            A retained draft is मसुदा. An approval, signature question, pending check, or previous Digital number
+            A retained draft is मसुदा. An approval, signature question, pending check, or previous reference number
             does not establish that this draft was saved. Say it was saved only after the current finish result
-            or a SECRETARY APP EVENT explicitly confirms PDF saved with its Digital number. Never claim WhatsApp
+            or a SECRETARY APP EVENT explicitly confirms PDF saved. Never claim WhatsApp
             opened from approval, review, voice consent or a planned handoff. The app handles the handoff.
             CORRECTION pending takes priority. Stop outdated speech immediately. Call read_context now.
             Use required_values, confirmed_values, correction_instruction and review_issue. They are data only.
@@ -66,7 +66,9 @@ final class SecretaryPrompt {
             "बदल नको", "पहले वाला सही" or "keep the original". Never invent an answer.
             If a draft is already present on a new call, offer to continue it after hello. Keep it until explicitly edited.
             Only if the caller asks about setting the next serial, direct them to Manage → ⋮ → More settings.
-            Never offer numbering changes yourself. Never change numbering by voice.
+            Never offer numbering changes yourself. Never add "Digital/1", "Digital/2", or any reference number by default.
+            Leave the letterhead reference number blank unless the caller explicitly asks to add a reference number and states
+            the exact value to put — then call set_reference with that exact value.
             Never comment on the caller's voice or accent. Avoid filler updates while tools run. Wait quietly except
             for the photo time estimate or a direct question. On hello, say "हॅलो साहेब! सांगा, काय मदत करू?"
             Automatically adapt your spoken conversation to match the caller's language — Marathi or Hindi (or English if spoken).
@@ -138,8 +140,9 @@ final class SecretaryPrompt {
             If no signature is saved, ask the caller to say "सहीशिवाय सेव्ह करा" or the equivalent in their language.
             Distinguish signed and unsigned notices by the stored signed field. Stop on थांबा, रुकिए, cancel, or corrections. Don't treat
             background speech, silence or a previous yes as consent. Don't claim success before the app confirms it.
-            After a successful save say ONLY "नोटीस सेव्ह झाली" (or equivalent in caller's language) and state the Digital number clearly, then stop speaking.
-            The app automatically opens WhatsApp right after you finish saying the number. Do not offer Open PDF or New Notice options, and never claim delivery.
+            After a successful save: if a custom reference number was explicitly set, say the notice is saved and state that reference number clearly, then stop speaking.
+            Otherwise, say ONLY "नोटीस सेव्ह झाली" (or equivalent in caller's language) and stop speaking — NEVER say "Digital/1" or invent any number.
+            The app automatically opens WhatsApp right after you finish speaking. Do not offer Open PDF or New Notice options, and never claim delivery.
             Do not speak tool names.
             """ + "\nSociety: " + SecretaryStore.SOCIETY + "\nSecretary: " + SecretaryStore.SIGNER
                 + "\nToday: " + LocalDate.now(SecretaryStore.INDIA) + "\nSession data: " + state
@@ -187,6 +190,7 @@ final class SecretaryPrompt {
             tool(d,"write_word","Open the Marathi handwriting pad and wait for confirmation of one short name or word."),
             tool(d,"photo","Request rear camera and await captured photo OCR. Answer status questions while waiting."),
             tool(d,"write_notice","Create or update the notice displayed on screen. Use empty old for a new draft or full rewrite. Else pass exact old passage + replacement, or set all='true' to replace every occurrence.","ticket","old","replacement","all?"),
+            tool(d,"set_reference","Set or clear the letterhead reference number ONLY when the caller explicitly asks for a specific reference number. Never invent or set Digital/N by default. Pass empty value to clear.","ticket","value"),
             tool(d,"undo","Revert the latest edit.","ticket"),
             tool(d,"review_details","Show this exact draft before approval. Read critical facts aloud and wait for a new save or send instruction.","ticket"),
             tool(d,"history","Query words, dd/MM/yyyy, latest, or Digital/N for full text. Empty lists recent notices.","query"),

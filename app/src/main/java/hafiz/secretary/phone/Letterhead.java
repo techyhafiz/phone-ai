@@ -26,7 +26,7 @@ final class Letterhead {
         p.setTextAlign(align);
         return p;
     }
-    private static void header(Canvas c, Bitmap logo, int number, String date) {
+    private static void header(Canvas c, Bitmap logo, String reference, String date) {
         c.drawBitmap(logo, null, new RectF(90,72,154,136), new Paint(Paint.FILTER_BITMAP_FLAG));
         Paint title = type(15.5f, ORANGE, true, Paint.Align.CENTER);
         title.setTextScaleX(Math.min(1f, 353f / title.measureText(SecretaryStore.SOCIETY)));
@@ -38,7 +38,7 @@ final class Letterhead {
         Paint label = type(10, ORANGE, true, Paint.Align.LEFT);
         label.setStrokeWidth(2);
         c.drawLine(90,144,522,144,label);
-        c.drawText("संदर्भ क्रमांक: Digital/" + number,90,162,label);
+        if (!reference.isEmpty()) c.drawText("संदर्भ क्रमांक: " + reference,90,162,label);
         label.setTextAlign(Paint.Align.RIGHT);
         c.drawText("दिनांक: " + date,522,162,label);
     }
@@ -55,11 +55,16 @@ final class Letterhead {
     private final Bitmap logo, signature;
     private final int number;
     private final String date;
+    final String reference;
     private final TextPaint text = new TextPaint(type(BODY_FONT_SIZE, Color.BLACK, false, Paint.Align.LEFT));
 
     Letterhead(Context context, int number, String date, String body, boolean signed) throws IOException {
+        this(context, number, date, body, signed, "");
+    }
+    Letterhead(Context context, int number, String date, String body, boolean signed, String reference) throws IOException {
         this.number=number;
         this.date=date;
+        this.reference=reference == null ? "" : reference.trim();
         logo = BitmapFactory.decodeResource(context.getResources(), R.drawable.society_logo);
         signature = signed ? SecretaryStore.loadInk(context) : null;
         if (logo == null || (signed && signature == null)) throw new IOException("Artwork unavailable");
@@ -85,7 +90,7 @@ final class Letterhead {
     }
 
     void drawPage(Canvas c, int index) {
-        header(c, logo, number, date);
+        header(c, logo, reference, date);
         float y = 195;
         for (String line : pages.get(index)) {
             if (!line.isEmpty()) c.drawText(line,90,y,text);

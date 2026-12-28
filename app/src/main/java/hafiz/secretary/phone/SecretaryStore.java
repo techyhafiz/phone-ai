@@ -25,7 +25,7 @@ final class SecretaryStore {
     static final ExecutorService STORAGE_IO = Executors.newSingleThreadExecutor();
     static final Directory.Entry ASSISTANT = new Directory.Entry(-10, "Secretary Personal AI", "", "Personal AI", true);
     static final String SOCIETY = "सिध्दीविनायक पार्क सहकारी गृहरचना संस्था मर्यादित";
-    static final String SIGNER = "Gulabhusain Golandaj";
+    static final String SIGNER = "जी. ए. गोलांदाज";
     static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private static final String ALIAS = "secretary.device.key";
 
@@ -220,7 +220,11 @@ final class SecretaryStore {
         return new ArrayList<>(ids);
     }
     private static String sealRecord(int n,String text,String date,boolean signed) throws IOException {
-        return NoticeVault.seal("notice"+n,SecretaryPrompt.obj("text",text,"date",date,"signed",signed).toString());
+        return sealRecord(n,text,date,signed,"");
+    }
+    private static String sealRecord(int n,String text,String date,boolean signed,String reference) throws IOException {
+        String ref=reference == null ? "" : reference.trim();
+        return NoticeVault.seal("notice"+n,SecretaryPrompt.obj("text",text,"date",date,"signed",signed,"reference",ref).toString());
     }
     static JSONObject record(Context c,int n) {
         SharedPreferences p=prefs(c);
@@ -247,29 +251,45 @@ final class SecretaryStore {
         try { return NoticeVault.read("draftChecks",p.getString("draftChecks","")); }
         catch (IOException unavailable) { return "unavailable"; }
     }
+    static String draftReference(Context c) {
+        SharedPreferences p=prefs(c);
+        if (!p.contains("draftReference")) return "";
+        try { return NoticeVault.read("draftReference",p.getString("draftReference","")); }
+        catch (IOException ex) { return ""; }
+    }
+    static synchronized boolean draftReference(Context c,String reference) {
+        if (draftLocked(c)) return false;
+        String clean=reference == null ? "" : reference.trim();
+        try {
+            SharedPreferences.Editor edit=prefs(c).edit();
+            if (clean.isEmpty()) edit.remove("draftReference");
+            else edit.putString("draftReference",NoticeVault.seal("draftReference",clean));
+            return edit.commit();
+        } catch (IOException ex) { return false; }
+    }
     static synchronized boolean draft(Context c,String text,String checks) {
         if (draftLocked(c)) return false;
         try {
             SharedPreferences.Editor edit=prefs(c).edit().remove("draft");
             if (text.isEmpty() || checks.isEmpty()) edit.remove("draftChecks");
             else edit.putString("draftChecks",NoticeVault.seal("draftChecks",checks));
-            if (text.isEmpty()) edit.remove("privateDraft");
+            if (text.isEmpty()) edit.remove("privateDraft").remove("draftReference");
             else edit.putString("privateDraft",NoticeVault.seal("draft",text));
             return edit.commit();
         } catch (IOException ex) { return false; }
     }
     static final class ParkedDraft {
-        final String id, text, checks;
+        final String id, text, checks, reference;
         final long time;
-        ParkedDraft(String id,String text,String checks,long time) {
-            this.id=id; this.text=text; this.checks=checks; this.time=time;
+        ParkedDraft(String id,String text,String checks,String reference,long time) {
+            this.id=id; this.text=text; this.checks=checks; this.reference=reference; this.time=time;
         }
     }
     private static final String PARKED="parkedDraft_";
     private static ParkedDraft parkedDraft(Context c,String id) throws IOException, JSONException {
         String field=PARKED+id;
         JSONObject value=new JSONObject(NoticeVault.read(field,prefs(c).getString(field,"")));
-        return new ParkedDraft(id,value.getString("text"),value.getString("checks"),value.getLong("time"));
+        return new ParkedDraft(id,value.getString("text"),value.getString("checks"),value.optString("reference",""),value.getLong("time"));
     }
     static List<ParkedDraft> parked(Context c) {
         List<ParkedDraft> result=new ArrayList<>();
@@ -285,26 +305,28 @@ final class SecretaryStore {
         if (draftLocked(c)) return false;
         SharedPreferences p=prefs(c);
         try {
-            String restored="", restoredChecks="";
+            String restored="", restoredChecks="", restoredRef="";
             if (parkedId!=null) {
                 if (!parkedId.matches("[0-9a-f-]{36}") || !p.contains(PARKED+parkedId)) return false;
                 ParkedDraft existing=parkedDraft(c,parkedId);
                 restored=existing.text;
                 restoredChecks=existing.checks;
+                restoredRef=existing.reference;
             } else if (templateNumber!=null) {
                 restored=record(c,templateNumber).optString("text");
                 if (restored.isEmpty()) return false;
             }
-            SharedPreferences.Editor change=p.edit().remove("draft").remove("privateDraft").remove("draftChecks");
+            SharedPreferences.Editor change=p.edit().remove("draft").remove("privateDraft").remove("draftChecks").remove("draftReference");
             String working=draft(c);
             if (!working.isEmpty()) {
                 String field=PARKED+UUID.randomUUID();
-                String archived=SecretaryPrompt.obj("text",working,"checks",draftChecks(c),"time",System.currentTimeMillis()).toString();
+                String archived=SecretaryPrompt.obj("text",working,"checks",draftChecks(c),"reference",draftReference(c),"time",System.currentTimeMillis()).toString();
                 change.putString(field,NoticeVault.seal(field,archived));
             }
             if (parkedId!=null) change.remove(PARKED+parkedId);
             if (!restored.isEmpty()) change.putString("privateDraft",NoticeVault.seal("draft",restored));
             if (!restoredChecks.isEmpty()) change.putString("draftChecks",NoticeVault.seal("draftChecks",restoredChecks));
+            if (!restoredRef.isEmpty()) change.putString("draftReference",NoticeVault.seal("draftReference",restoredRef));
             return change.commit();
         } catch (IOException | JSONException e) { return false; }
     }
@@ -349,7 +371,10 @@ final class SecretaryStore {
 
     static Exporter defaultExporter=Letterhead::write;
     static int save(Context c,String text,boolean signed,java.util.function.BooleanSupplier current) throws IOException {
-        return save(c,text,signed,current,defaultExporter);
+        return save(c,text,signed,"",current,defaultExporter);
+    }
+    static int save(Context c,String text,boolean signed,String reference,java.util.function.BooleanSupplier current) throws IOException {
+        return save(c,text,signed,reference,current,defaultExporter);
     }
     interface Exporter { void write(Letterhead layout,ByteArrayOutputStream bytes) throws IOException; }
     static final class SaveFailure extends IOException {
@@ -357,8 +382,12 @@ final class SecretaryStore {
         SaveFailure(String message,Exception cause) { super(message,cause); }
     }
     static synchronized int save(Context c,String text,boolean signed,java.util.function.BooleanSupplier current,Exporter exporter) throws IOException {
+        return save(c,text,signed,"",current,exporter);
+    }
+    static synchronized int save(Context c,String text,boolean signed,String reference,java.util.function.BooleanSupplier current,Exporter exporter) throws IOException {
         if (text.trim().isEmpty() || !current.getAsBoolean() || draftLocked(c))
             throw new SaveFailure("The draft or approval changed.");
+        String ref=reference == null ? "" : reference.trim();
         int n=next(c), previous=last(c);
         // A previous process can stop after writing a PDF but before indexing it.
         // Preserve that file and choose an unused serial.
@@ -368,10 +397,10 @@ final class SecretaryStore {
         if (n>MAX_NUMBER) throw new SaveFailure("No available notice number.");
         if (!folder.isDirectory() && !folder.mkdirs()) throw new SaveFailure("The phone could not create the notices folder.");
         String record;
-        try { record=sealRecord(n,text,date,signed); }
+        try { record=sealRecord(n,text,date,signed,ref); }
         catch (IOException failed) { throw new SaveFailure("The phone could not protect the notice record.",failed); }
         ByteArrayOutputStream output=new ByteArrayOutputStream();
-        try { exporter.write(new Letterhead(c,n,date,text,signed),output); }
+        try { exporter.write(new Letterhead(c,n,date,text,signed,ref),output); }
         catch (IOException | RuntimeException failed) { throw new SaveFailure("The phone could not create the PDF.",failed); }
         if (!current.getAsBoolean()) throw new SaveFailure("Saving was stopped before the notice was issued.");
         if (output.size()==0) throw new SaveFailure("The PDF was empty.");
@@ -386,12 +415,14 @@ final class SecretaryStore {
             String oldDraft=p.getString("privateDraft",null);
             String oldLegacyDraft=p.getString("draft",null);
             String oldChecks=p.getString("draftChecks",null);
+            String oldRef=p.getString("draftReference",null);
             int oldNext=p.getInt("next",0);
             saved=p.edit().putInt("last",n).remove("next").putString("notice"+n,record)
-                    .remove("privateDraft").remove("draft").remove("draftChecks").commit();
+                    .remove("privateDraft").remove("draft").remove("draftChecks").remove("draftReference").commit();
             if (!saved) {
                 SharedPreferences.Editor rollback=p.edit().putInt("last",previous).remove("notice"+n)
-                        .putString("privateDraft",oldDraft).putString("draft",oldLegacyDraft).putString("draftChecks",oldChecks);
+                        .putString("privateDraft",oldDraft).putString("draft",oldLegacyDraft)
+                        .putString("draftChecks",oldChecks).putString("draftReference",oldRef);
                 if (oldNext==0) rollback.remove("next"); else rollback.putInt("next",oldNext);
                 rollback.commit();
                 throw new SaveFailure("The phone could not add the PDF to saved notices.");

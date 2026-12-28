@@ -14,7 +14,7 @@ final class NoticeSession {
     private final Deque<String> previous = new ArrayDeque<>();
     private final Deque<String> speech = new ArrayDeque<>();
     private final Set<Integer> retrieved = new HashSet<>();
-    String draft, words="", choice="", photo="";
+    String draft, words="", choice="", photo="", reference="";
     long processing;
     boolean listening, waitingChoice, waitingCamera, share, verifying;
     private int approvedAt=-1, speechId, editedAt=-1, pickedAt=-1, photoAt=-1;
@@ -91,6 +91,7 @@ final class NoticeSession {
     NoticeSession(Context c) {
         context=c;
         draft=SecretaryStore.draft(c);
+        reference=SecretaryStore.draftReference(c);
         checks=NoticeChecks.restore(SecretaryStore.draftChecks(c));
     }
     private static final Pattern DRAFTING_REQUEST=Pattern.compile(
@@ -232,7 +233,7 @@ final class NoticeSession {
                 "correction_instruction",checks.instruction,"review_issue",checks.issue,
                 "signature_available",SecretaryStore.ink(context).isFile() && !SecretaryStore.legacyInk(context).exists(),
                 "waiting_for_signature_answer",approved(),"phone_verification_pending",verifying,"photo_state",photoStatus(),
-                "photo_text",photo,"pending_speech",listening,"latest_saved_number",SecretaryStore.last(context));
+                "photo_text",photo,"reference_number",reference,"pending_speech",listening,"latest_saved_number",SecretaryStore.last(context));
     }
     JSONObject read() {
         if (verifying) return obj("ticket","","context",snapshot(),
@@ -444,6 +445,36 @@ final class NoticeSession {
             return "Signature choice unclear. Ask for a spoken yes or no, or 'save without a signature'.";
         return "";
     }
+    private static final Pattern REFERENCE_WORDS=Pattern.compile(
+            "संदर्भ|क्रमांक|जावक|रेफरन्स|रेफ़रेंस|नंबर|\\b(ref(?:erence)?|outward|serial|number)\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern CLEAR_REFERENCE=Pattern.compile(
+            "काढा|काढून|हटा|हटाओ|हटा दो|नको|नाही|नहीं|\\b(remove|clear|delete|omit|none|no)\\b",
+            Pattern.CASE_INSENSITIVE);
+    static boolean explicitReferenceRequest(String words) {
+        if (words==null || words.trim().isEmpty() || !REFERENCE_WORDS.matcher(words).find()) return false;
+        return CLEAR_REFERENCE.matcher(words).find() || !questionOrRefusal(words);
+    }
+    String setReference(JSONObject args) {
+        String error=check(args);
+        if (!error.isEmpty()) return error;
+        if (approved()) return "The current draft was approved. Wait for a new correction before changing the reference number.";
+        if (!explicitReferenceRequest(words))
+            return "Only set a reference number when the caller explicitly asks for one and specifies its exact value.";
+        String clean=args.optString("value","").trim()
+                .replaceFirst("(?i)^(?:संदर्भ\\s*क्रमांक|संदर्भ|जावक\\s*क्रमांक|जावक|ref(?:erence)?\\s*(?:no\\.?|number)?)\\s*[:：\\-]?\\s*","")
+                .trim();
+        if (clean.length()>60 || clean.matches("(?s).*\\p{Cntrl}.*"))
+            return "Reference number must be a single short line (up to 60 characters).";
+        if (clean.matches("(?i)^digital\\s*/?\\s*\\d+$") && !words.matches("(?is).*(digital|डिजिटल).*"))
+            return "Do not add Digital/N by default. Only set the exact reference value requested by the caller.";
+        if (!SecretaryStore.draftReference(context,clean))
+            return "Could not save reference number.";
+        reference=clean;
+        revision++;
+        revoke();
+        return "";
+    }
     void saved() {
         revoke();
         offlineReviewRevision=reviewedByVoice=-1;
@@ -454,7 +485,7 @@ final class NoticeSession {
         reviewAt=-1;
         photoAt=-1;
         editedAt=speechId;
-        draft=""; choice=""; photo="";
+        draft=""; choice=""; photo=""; reference="";
     }
     JSONObject history(String query) {
         String q=query.trim().toLowerCase(Locale.ROOT);

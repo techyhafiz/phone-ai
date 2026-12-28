@@ -546,14 +546,17 @@ final class LiveLink implements CallAudio.Input {
     private void recognize(byte[] bytes,String prompt,Consumer<String> done) {
         cancelPhoto();
         String image=Base64.encodeToString(bytes,Base64.NO_WRAP);
-        // Set thinkingLevel="low" for OCR so gemini-4-hydrogen / gemini-helium don't stall on default HIGH thinking.
+        JSONObject contents=obj("contents",array(obj("parts",array(obj("text",prompt),
+                obj("inlineData",obj("mimeType","image/jpeg","data",image))))));
+        // Use uppercase REST enum "LOW" for v1beta generateContent thinkingLevel, with a plain
+        // fallback payload if a model endpoint rejects thinkingConfig with HTTP 400.
         // Source: https://aistudio.google.com/docs/thinking
-        String body=obj("contents",array(obj("parts",array(obj("text",prompt),
-                obj("inlineData",obj("mimeType","image/jpeg","data",image))))),
-                "generationConfig",obj("thinkingConfig",obj("thinkingLevel","low"))).toString();
-        readPhoto(body,0,done);
+        String plain=contents.toString();
+        String withThinking=obj("contents",contents.optJSONArray("contents"),
+                "generationConfig",obj("thinkingConfig",obj("thinkingLevel","LOW"))).toString();
+        readPhoto(withThinking,plain,0,false,done);
     }
-    private void readPhoto(String json,int index,Consumer<String> done) {
+    private void readPhoto(String json,String fallbackJson,int index,boolean triedPlain,Consumer<String> done) {
         if (closed) return;
         if (index==OCR.length) {
             Log.i("SecretaryFlow","ocr_exhausted");
@@ -562,7 +565,7 @@ final class LiveLink implements CallAudio.Input {
         }
         String modelName=OCR[index];
         long started=SystemClock.elapsedRealtime();
-        Log.i("SecretaryFlow","ocr_start model="+modelName+" idx="+index+" payloadBytes="+json.length());
+        Log.i("SecretaryFlow","ocr_start model="+modelName+" idx="+index+" plain="+triedPlain+" payloadBytes="+json.length());
         Call call=ocrClient.newCall(auth("https://"+HOST+"/v1beta/models/"+modelName+":generateContent")
                 .post(RequestBody.create(json,MediaType.get("application/json; charset=utf-8"))).build());
         activePhoto=call;
@@ -570,12 +573,13 @@ final class LiveLink implements CallAudio.Input {
             @Override public void onFailure(Call call,IOException ex) {
                 long ms=SystemClock.elapsedRealtime()-started;
                 Log.i("SecretaryFlow","ocr_fail model="+modelName+" err="+(ex==null?"null":ex.getClass().getSimpleName())+" ms="+ms);
-                next("");
+                next("",false);
             }
             @Override public void onResponse(Call call,Response response) {
                 StringBuilder text=new StringBuilder();
                 String finish="";
                 String apiStatus="";
+                boolean retryPlain=false;
                 try (response) {
                     String raw=response.body()==null ? "" : response.body().string();
                     if (response.isSuccessful() && !raw.isEmpty()) {
@@ -586,26 +590,33 @@ final class LiveLink implements CallAudio.Input {
                             for (int i=0;i<parts.length();i++) if (!parts.getJSONObject(i).optBoolean("thought"))
                                 text.append(parts.getJSONObject(i).optString("text"));
                         }
-                    } else if (!raw.isEmpty()) {
-                        JSONObject err=new JSONObject(raw).optJSONObject("error");
-                        if (err!=null) apiStatus=err.optString("status","");
+                    } else {
+                        if (response.code()==400 && !triedPlain && fallbackJson!=null) retryPlain=true;
+                        if (!raw.isEmpty()) {
+                            JSONObject err=new JSONObject(raw).optJSONObject("error");
+                            if (err!=null) apiStatus=err.optString("status","");
+                        }
                     }
                     long ms=SystemClock.elapsedRealtime()-started;
                     Log.i("SecretaryFlow","ocr_http model="+modelName+" code="+response.code()+" ms="+ms
-                            +" finish="+finish+" len="+text.length()+(apiStatus.isEmpty()?"":" status="+apiStatus));
+                            +" finish="+finish+" len="+text.length()+(apiStatus.isEmpty()?"":" status="+apiStatus)
+                            +(retryPlain?" retry=plain":""));
                 } catch (JSONException | IOException e) {
                     text.setLength(0);
                     long ms=SystemClock.elapsedRealtime()-started;
                     Log.i("SecretaryFlow","ocr_parse_err model="+modelName+" err="+e.getClass().getSimpleName()+" ms="+ms);
                 }
-                next(text.toString().trim());
+                next(text.toString().trim(),retryPlain);
             }
-            void next(String result) {
+            void next(String result,boolean retryPlain) {
                 main.post(() -> {
                     if (closed || activePhoto!=call) return;
                     activePhoto=null;
-                    if (result.isEmpty()) readPhoto(json,index+1,done);
-                    else done.accept(result);
+                    if (!result.isEmpty()) done.accept(result);
+                    else if (retryPlain) {
+                        Log.i("SecretaryFlow","ocr_retry_plain model="+modelName);
+                        readPhoto(fallbackJson,fallbackJson,index,true,done);
+                    } else readPhoto(json,fallbackJson,index+1,triedPlain,done);
                 });
             }
         });

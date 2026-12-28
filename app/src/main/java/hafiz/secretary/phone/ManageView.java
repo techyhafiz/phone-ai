@@ -112,13 +112,14 @@ final class ManageView extends LinearLayout {
         for (int n:SecretaryStore.numbers(a)) {
             org.json.JSONObject record=SecretaryStore.record(a,n);
             if (!record.has("text")) {
-                entries.addView(a.text("Digital/"+n+" · Unable to unlock notice",16,a.soft,false));
+                entries.addView(a.text("Notice · Unable to unlock notice",16,a.soft,false));
                 continue;
             }
             LinearLayout item = a.column();
             a.pad(item,16,15);
             LinearLayout heading=a.row();
-            heading.addView(a.text("Digital/" + n + "    ·    " + record.optString("date"),14,a.primary,true),a.grow(0,WRAP));
+            String ref=record.optString("reference","").trim();
+            heading.addView(a.text((ref.isEmpty() ? "Notice" : ref) + "    ·    " + record.optString("date"),14,a.primary,true),a.grow(0,WRAP));
             boolean signed=record.optBoolean("signed");
             boolean dark=(getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                     ==android.content.res.Configuration.UI_MODE_NIGHT_YES;
@@ -168,7 +169,11 @@ final class ManageView extends LinearLayout {
             try (java.io.InputStream stream=a.getContentResolver().openInputStream(uri)) {
                 if (stream==null) throw new IOException();
                 int n=SecretaryStore.verify(a,stream);
-                title=n>0?"Exact match · Digital/"+n:"No matching original";
+                if (n>0) {
+                    org.json.JSONObject rec=SecretaryStore.record(a,n);
+                    String ref=rec.optString("reference","").trim();
+                    title="Exact match · "+(ref.isEmpty() ? rec.optString("date") : ref);
+                } else title="No matching original";
                 message=n>0?"This PDF matches the saved "+(SecretaryStore.signed(a,n)?"signed":"unsigned")
                         +" copy on this phone, byte for byte."
                         :"The PDF may have changed or its original may be missing from this phone.";

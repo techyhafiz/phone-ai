@@ -710,6 +710,11 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             heading.addView(label,grow(0,48));
             heading.addView(button(0,guide.text(Cue.NEW_NOTICE),high,primary,this::askNewDraft),size(128,48));
             lines.addView(heading,margin(FILL,WRAP,0,8));
+            if (!session.reference.isEmpty()) {
+                TextView refBadge=text("संदर्भ क्रमांक: "+session.reference,14,primary,true);
+                pad(refBadge,6,2);
+                lines.addView(refBadge,margin(FILL,WRAP,0,6));
+            }
         }
         scroll.addView(lines);
         int offset=0, n=0;
@@ -907,10 +912,15 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         String lang="Speak in "+guide.languageName()+". ";
         if (result.optBoolean("approved")) live.cue(lang+"STOP reading the notice. Ask the caller now. "+result.optString("ask"));
         else if (result.has("draft")) live.cue(lang+"State ONLY the date, time, venue or amount in one brief line. Do NOT read the full notice. Ask whether to save or send.");
-        else if (result.has("saved")) live.cue(lang
-                + "The app saved PDF " + result.optString("saved")
-                + ". Say ONLY that the notice is saved and state " + result.optString("saved")
-                + " clearly, then stop. Do not mention buttons. The app will open WhatsApp automatically right after you finish.");
+        else if (result.has("saved")) {
+            String ref=result.optString("reference","").trim();
+            if (ref.isEmpty()) live.cue(lang
+                    + "The PDF was saved. Say ONLY that the notice is saved, then stop. Do NOT mention any Digital number or buttons. The app will open WhatsApp automatically right after you finish.");
+            else live.cue(lang
+                    + "The PDF was saved with reference " + ref
+                    + ". Say ONLY that the notice is saved and state " + ref
+                    + " clearly, then stop. Do not mention buttons. The app will open WhatsApp automatically right after you finish.");
+        }
         else if (result.has("error") && !result.has("verification")) {
             if (session.correctionPending()) showIssue();
             else live.cue(lang+"The app could not complete the request. "+result.optString("error"));
@@ -1198,13 +1208,36 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                     done.accept(problem(error));
                 } else save("yes".equals(args.optString("sign")),done);
             }
+            case "set_reference" -> {
+                JSONObject effective=args;
+                if (live!=null && !session.approved() && !session.listening) {
+                    String currentTicket=session.read().optString("ticket");
+                    if (!currentTicket.isEmpty() && !currentTicket.equals(args.optString("ticket"))) {
+                        try {
+                            effective=new JSONObject(args.toString());
+                            effective.put("ticket",currentTicket);
+                        } catch (JSONException ignored) {}
+                    }
+                }
+                String error=session.setReference(effective);
+                if (!error.isEmpty()) {
+                    Log.i("SecretaryFlow","set_reference_rejected err="+error);
+                    done.accept(problem(error));
+                    return;
+                }
+                Log.i("SecretaryFlow","set_reference len="+session.reference.length());
+                home();
+                done.accept(obj("reference",session.reference,"instruction",
+                        session.reference.isEmpty() ? "Reference number cleared. Acknowledge briefly."
+                        : "Reference number set to "+session.reference+". Acknowledge briefly."));
+            }
             case "share_saved" -> {
                 int n=args.optInt("number",-1);
                 if (!session.check(args).isEmpty() || !session.canResend(n)) {
                     done.accept(problem("Read current transcript, retrieve the matching record and confirm sharing first.")); return;
                 }
                 session.invalidate();
-                handoff(n);
+                handoff(n,SecretaryStore.record(this,n).optString("reference","").trim());
                 done.accept(obj("ready",true,"number","Digital/"+n,"instruction","The app is handling the share request. Wait quietly."));
             }
             default -> done.accept(problem("Unsupported tool"));
@@ -1325,12 +1358,13 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         cutOldSpeech();
         actions.removeAllViews();
         String text=session.draft;
+        String ref=session.reference;
         boolean whatsapp=session.share || NoticeSession.sendRequest(session.words) || NoticeSession.signatureSendRequest(session.words);
         long ink=sign ? SecretaryStore.inkVersion() : 0;
-        Log.i("SecretaryFlow","save_begin sign="+sign+" whatsapp="+whatsapp);
+        Log.i("SecretaryFlow","save_begin sign="+sign+" whatsapp="+whatsapp+" hasRef="+!ref.isEmpty());
         session.revoke();
         // Sign and save directly without requiring a PIN lock or biometric prompt.
-        persist(op,text,sign,whatsapp,ink,done);
+        persist(op,text,sign,ref,whatsapp,ink,done);
     }
 
     private boolean signatureAvailable() { return SecretaryStore.ink(this).isFile() && !SecretaryStore.legacyInk(this).exists(); }
@@ -1356,7 +1390,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     private void say(Cue cue) {
         if (live!=null && !held && !ended) live.cue("Speak once now in "+guide.languageName()+":\n"+guide.text(cue));
     }
-    private void persist(int op,String text,boolean sign,boolean whatsapp,long ink,Consumer<JSONObject> done) {
+    private void persist(int op,String text,boolean sign,String ref,boolean whatsapp,long ink,Consumer<JSONObject> done) {
         if (!consistent() || !text.equals(session.draft) || !text.equals(SecretaryStore.draft(this))) {
             Log.i("SecretaryFlow","persist_blocked cons="+consistent()+" matchSession="+text.equals(session.draft));
             done.accept(problem("Draft changed or verification incomplete. Keep the draft.")); return;
@@ -1365,27 +1399,30 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         cutOldSpeech();
         status("Saving…");
         int savedRevision=session.revision;
+        String cleanRef=ref == null ? "" : ref.trim();
         SecretaryStore.STORAGE_IO.execute(() -> {
             try {
-                int n=SecretaryStore.save(getApplicationContext(),text,sign,
+                int n=SecretaryStore.save(getApplicationContext(),text,sign,cleanRef,
                         () -> !ended && op==operation && (!sign || ink==SecretaryStore.inkVersion()));
                 runOnUiThread(() -> {
                     if (ended) return;
                     saving=false;
-                    // Clear any prior cut window so the saved Digital/N announcement plays cleanly from the first frame.
+                    // Clear any prior cut window so the saved announcement plays cleanly from the first frame.
                     cutUntil=0;
                     boolean newerDraft=session.revision!=savedRevision;
                     if (!newerDraft) session.saved();
-                    // Always auto-open WhatsApp after the assistant finishes announcing the Digital number.
+                    // Always auto-open WhatsApp after the assistant finishes announcing save completion.
                     boolean send=op==operation;
-                    Log.i("SecretaryFlow","persist_saved id="+n+" sign="+sign+" send="+send);
+                    Log.i("SecretaryFlow","persist_saved id="+n+" sign="+sign+" send="+send+" hasRef="+!cleanRef.isEmpty());
                     if (newerDraft) {
                         home();
-                        status("Saved · Digital/"+n+" · नवीन बदल मसुद्यात");
-                    } else savedNotice(n);
-                    done.accept(obj("saved","Digital/"+n,"signed",sign,"sharing",send,"instruction",
-                            "The PDF was saved as Digital/"+n+". Say ONLY that it is saved and state Digital/"+n+" clearly, then stop. The app will open WhatsApp right after you finish speaking."));
-                    if (send) handoff(n);
+                        status((cleanRef.isEmpty() ? "Saved" : "Saved · "+cleanRef)+" · नवीन बदल मसुद्यात");
+                    } else savedNotice(n,cleanRef);
+                    String instruction=cleanRef.isEmpty()
+                            ? "The PDF was saved. Say ONLY that it is saved in one short phrase, then stop. Do NOT mention Digital/"+n+" or any number. The app will open WhatsApp right after you finish speaking."
+                            : "The PDF was saved with reference "+cleanRef+". Say ONLY that it is saved and state "+cleanRef+" clearly, then stop. The app will open WhatsApp right after you finish speaking.";
+                    done.accept(obj("saved","Digital/"+n,"reference",cleanRef,"signed",sign,"sharing",send,"instruction",instruction));
+                    if (send) handoff(n,cleanRef);
                 });
             } catch (Exception e) {
                 String reason=e instanceof SecretaryStore.SaveFailure ? e.getMessage() : "The phone could not write the notice.";
@@ -1402,15 +1439,15 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         });
     }
     private final Runnable shareReady=this::openWhatsApp;
-    private void handoff(int n) {
+    private String shareRef="";
+    private void handoff(int n,String ref) {
         shareId=n;
+        shareRef=ref == null ? "" : ref.trim();
         shareAt=SystemClock.elapsedRealtime();
         shareSpoke=false;
         shareTurnDone=false;
         shareQuietSince=0;
-        status("Saved · Digital/"+n);
-        actions.removeAllViews();
-        detail(guide.text(Cue.SAVED_NOTICE)+"\nDigital/"+n);
+        savedNotice(n,shareRef);
         handler.removeCallbacks(shareReady);
         handler.postDelayed(shareReady,250);
     }
@@ -1454,14 +1491,17 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             shareTurnDone=false;
             shareQuietSince=0;
             handler.removeCallbacks(shareReady);
-            savedNotice(n);
-            if (live!=null) live.cue("PDF exists as Digital/"+n+". Android could not open WhatsApp. Say the PDF was saved.");
+            savedNotice(n,shareRef);
+            if (live!=null) live.cue(shareRef.isEmpty()
+                    ? "PDF saved. Android could not open WhatsApp. Say only that the PDF was saved."
+                    : "PDF exists with reference "+shareRef+". Android could not open WhatsApp. Say the PDF was saved.");
         }
     }
-    private void savedNotice(int n) {
-        status("Saved · Digital/"+n);
+    private void savedNotice(int n,String ref) {
+        String cleanRef=ref == null ? "" : ref.trim();
+        status(cleanRef.isEmpty() ? "Saved" : "Saved · "+cleanRef);
         actions.removeAllViews();
-        detail(guide.text(Cue.SAVED_NOTICE)+"\nDigital/"+n);
+        detail(cleanRef.isEmpty() ? guide.text(Cue.SAVED_NOTICE) : guide.text(Cue.SAVED_NOTICE)+"\n"+cleanRef);
     }
     private void requestWord() {
         if (ended || held || verification!=null) return;
