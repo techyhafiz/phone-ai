@@ -23,6 +23,7 @@ record SpokenEdit(String old, String replacement, boolean all) {
             +"\\s+"+LOCAL_ACTION+"(?:\\s+(?:ना|जी))?[.!।]*$");
     private static final Pattern INSTEAD=Pattern.compile(
             "^instead of (?<old>.+?),\\s*(?:write|use|put)\\s+(?<new>.+?)[.!।]*$",Pattern.CASE_INSENSITIVE);
+    private static final Pattern VENUE_REQUEST=Pattern.compile("^(?:इस |उस |कल की )?(?:बैठक|मीटिंग|सभा|कार्यक्रम)\\s+की\\s+जगह\\s+");
     private static final Pattern COMPOUND=Pattern.compile(
             "\\s+(?:or|किंवा|या)\\s+|\\s+(?:and|आणि|और)\\s+(?:replace|change|remove|add|बदल|काढ|जोड|हटा|लिख)",
             Pattern.CASE_INSENSITIVE);
@@ -34,6 +35,7 @@ record SpokenEdit(String old, String replacement, boolean all) {
     static SpokenEdit from(String speech) {
         String text=speech.trim().replaceFirst("(?i)^(?:actually|no|नाही|नहीं|नही)\\s*,\\s*","");
         if (text.length()>320 || text.contains("?") || COMPOUND.matcher(text).find()
+                || VENUE_REQUEST.matcher(text).find()
                 || text.matches("(?is).*(?:करू नका|मत बदल|मत लिख|do not replace|don't replace).*")) return null;
         Matcher match=REPLACE.matcher(text);
         if (match.matches()) return values(match,match.group("all")!=null || match.group("everywhere")!=null);

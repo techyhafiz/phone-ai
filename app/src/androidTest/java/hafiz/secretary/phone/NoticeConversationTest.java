@@ -113,7 +113,8 @@ public class NoticeConversationTest {
         });
         turn(localized("बैठकीची सूचना लिहा.","बैठक की सूचना लिखिए।","Draft a notice for the meeting.")
                 +" "+topic+" 4:00 PM "+hall,activity -> {
-            assertTrue(edit(activity,"",draft).optBoolean("draft_updated"));
+            JSONObject result=edit(activity,"",draft);
+            assertTrue(result.toString(),result.optBoolean("draft_updated"));
             assertEquals(draft,body(activity));
         });
         turn(localized("मसुदा दाखवा","मसौदा दिखाओ","Show the draft"),activity -> {
@@ -165,9 +166,15 @@ public class NoticeConversationTest {
         turn(localized("सहीशिवाय सेव्ह करा.","बिना सही के सेव कर दीजिए।","Save without a signature."),activity -> {});
 
         long deadline=SystemClock.elapsedRealtime()+8_000;
-        while (SecretaryStore.last(app)==previousNumber && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(20);
-        getInstrumentation().waitForIdleSync();
-        screen.onActivity(activity -> assertEquals("",body(activity)));
+        boolean[] cleared={false};
+        while (!cleared[0] && SystemClock.elapsedRealtime()<deadline) {
+            if (SecretaryStore.last(app)==previousNumber+1) screen.onActivity(activity -> {
+                JSONObject active=read(activity).optJSONObject("context");
+                cleared[0]=active!=null && active.optString("draft").isEmpty();
+            });
+            if (!cleared[0]) SystemClock.sleep(20);
+        }
+        assertTrue("The notice should be saved and the working draft cleared",cleared[0]);
         int saved=SecretaryStore.last(app);
         assertEquals(previousNumber+1,saved);
         assertEquals(finalDraft,SecretaryStore.record(app,saved).optString("text"));

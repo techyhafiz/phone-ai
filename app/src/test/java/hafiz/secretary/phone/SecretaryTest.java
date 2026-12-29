@@ -1807,6 +1807,23 @@ public class SecretaryTest {
         assertEquals(java.util.List.of(first,second),played);
     }
 
+    @Test public void repairsFollowedByMeetingTimeDoesNotCreateAnAmount() {
+        var details=NoticeChecks.facts("Draft a notice for the meeting. Repairs 4:00 PM Lotus Hall");
+        assertEquals(java.util.List.of("4:00 PM"),details.get("time"));
+        assertFalse(details.containsKey("amount"));
+        assertEquals(java.util.List.of("1500"),NoticeChecks.facts("Rs. 1,500").get("amount"));
+    }
+
+    @Test public void hindiReplacementKeepsTheVenueFreeOfTheCommandWords() {
+        assertTrue(SecretaryStore.draft(app,"बैठक 4:00 PM · Lotus Hall"));
+        NoticeSession session=new NoticeSession(app);
+        session.heard("Lotus Hall की जगह Lotus Room लिखिए।");
+        assertEquals("",session.change(obj("ticket",session.read().optString("ticket"),
+                "old","Lotus Hall","replacement","Lotus Room"),false));
+        assertEquals("बैठक 4:00 PM · Lotus Room",session.draft);
+        assertNull(SpokenEdit.from("बैठक की जगह Lotus Room रखो।"));
+    }
+
     @Test public void duplexUserTranscriptDeltaNeverTriggersAssistantEcho() throws Exception {
         shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
         SecretaryStore.draft(app,"उद्या संध्याकाळी ५:०० वाजता सभा आहे.");

@@ -18,7 +18,7 @@ final class NoticeChecks {
             +"(?::([0-5]\\d))?\\s*(a\\.?m\\.?|p\\.?m\\.?)?\\s*("+CLOCK_END+")?"+RIGHT);
     private static final Pattern DATE=Pattern.compile("(?<!\\d)(\\d{1,2})[./-](\\d{1,2})[./-](\\d{4}|\\d{2})(?!\\d)");
     private static final Pattern FLAT=Pattern.compile("(?:फ्लॅट|फ्लैट|flat|सदनिका|unit)\\s*(?:no\\.?|number|क्रमांक|नंबर|क्र\\.?)?\\s*[:#-]?\\s*([a-z]?\\s*[-/]?\\s*\\d+[a-z]?)");
-    private static final Pattern MONEY=Pattern.compile("(?:(?:₹|rs\\.?|inr|रुपये|रु\\.?)\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)|"
+    private static final Pattern MONEY=Pattern.compile("(?:(?:₹|(?<![\\p{L}\\p{M}\\d])(?:rs\\.?|inr|रुपये|रु\\.?))\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)|"
             +"(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s*(?:rupees|रुपये|रुपयां|रु\\.|/-))");
     private static final Pattern LABEL=Pattern.compile("(?:नाव|नाम|name|venue|स्थळ|ठिकाण|जगह)\\s*(?:is |to |हे |है |: *)?([\\p{L}\\p{M}]+(?: +[\\p{L}\\p{M}]+){0,4})");
     private static final Pattern TO=Pattern.compile("\\s+(?:नाही|नहीं|नही|ऐवजी|च्या जागी|की जगह|to|instead use|rather)[,،]?\\s+");
@@ -174,11 +174,13 @@ final class NoticeChecks {
             if (numeric.find()) for (String kind:new String[]{"amount","flat"}) if (spoken.containsKey(kind))
                 add(spoken,kind,numeric.group(1).replaceAll("[,-]",""));
         }
-        if (editing && LABEL.matcher(s).find()) {
-            Matcher label=LABEL.matcher(s);
+        if (editing) {
+            SpokenEdit substitution=SpokenEdit.from(words);
+            Matcher label=LABEL.matcher(substitution==null?s:normal(substitution.old()));
             if (label.find()) {
                 String kind=label.group().matches("^(?:नाव|नाम|name).*")?"name":"venue";
-                String value=(halves.length>1?tail:label.group(1)).split(" (?:करा|बदला|ठेवा|कर |कीजिए|लिहा|करें|रखो|आहे|and |और |आणि )|[.!।,]")[0].trim();
+                String candidate=substitution!=null?normal(substitution.replacement()):halves.length>1?tail:label.group(1);
+                String value=candidate.split(" (?:करा|बदला|ठेवा|कर |कीजिए|लिहा|लिखिए|लिखो|करें|रखो|रखिए|आहे|and |और |आणि )|[.!।,]")[0].trim();
                 if (!value.isEmpty() && value.length()<65 && !value.matches("बदला|बदल|change|बदलना|बदल दो|दुरुस्त"))
                     add(spoken,kind,value);
             }
