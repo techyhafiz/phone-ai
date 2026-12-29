@@ -685,7 +685,9 @@ public class SecretaryTest {
         final okhttp3.WebSocketListener listener;
         final java.util.List<String> messages=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         boolean closed;
+        int closeCode;
         volatile long fakeQueueSize;
+        Runnable beforeNextSend;
         TestSocket(okhttp3.Request request,okhttp3.WebSocketListener listener) {
             this.request=request;
             this.listener=listener;
@@ -694,9 +696,16 @@ public class SecretaryTest {
         }
         @Override public okhttp3.Request request() { return request; }
         @Override public long queueSize() { return fakeQueueSize; }
-        @Override public boolean send(String text) { messages.add(text); return !closed; }
+        @Override public boolean send(String text) {
+            Runnable beforeSend=beforeNextSend;
+            beforeNextSend=null;
+            if (beforeSend!=null) beforeSend.run();
+            if (closed) return false;
+            messages.add(text);
+            return true;
+        }
         @Override public boolean send(okio.ByteString bytes) { throw new AssertionError(); }
-        @Override public boolean close(int code,String reason) { closed=true; return true; }
+        @Override public boolean close(int code,String reason) { closeCode=code; closed=true; return true; }
         @Override public void cancel() { closed=true; }
         void receive(org.json.JSONObject data) {
             listener.onMessage(this,data.toString());
@@ -848,9 +857,200 @@ public class SecretaryTest {
                 assertTrue(calls.get(3).messages.get(0).contains("gemini-live-1"));
                 assertFalse(speech.closed);
                 assertEquals(1,speech.messages.size());
-                calls.get(3).receive(obj("error",obj("code",503)));
+                calls.get(3).receive(obj("event_type","error","error",
+                        obj("code","rate_limit_exceeded","status","error")));
                 assertEquals(4,calls.size());
+                assertNotNull(DialerTest.find(activity.getWindow().getDecorView(),
+                        "Gemini voice quota exceeded. Your draft is kept."));
                 assertEquals("मीटिंग पाच वाजता",SecretaryStore.draft(app));
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void duplexFailedSetupFallsBackImmediatelyAndKeepsTranscribing() {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var activity=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(activity,calls,0);
+            try {
+                TestSocket speech=calls.get(0), duplex=calls.get(1);
+                speech.receive(obj("setupComplete",obj()));
+                duplex.receive(obj("event_type","interaction.status_update","status","in_progress"));
+                assertEquals(2,calls.size());
+                duplex.receive(obj("event_type","interaction.status_update","status","failed"));
+                assertEquals(3,calls.size());
+                assertTrue(duplex.closed);
+                assertFalse(speech.closed);
+                assertTrue(calls.get(2).messages.get(0).contains("gemini-4-live"));
+                duplex.receive(obj("event_type","interaction.created"));
+                assertFalse(link.readyForCallAudio());
+                calls.get(2).receive(obj("setupComplete",obj()));
+                assertTrue(link.readyForCallAudio());
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void duplexHangupCancelsTheInteractionBeforeClosingEvenDuringSetup() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(controller.get(),calls,0);
+            try {
+                TestSocket speech=calls.get(0), duplex=calls.get(1);
+                assertEquals("interaction.create",new org.json.JSONObject(duplex.messages.get(0)).getString("event_type"));
+                link.close();
+                link.close();
+                assertEquals(2,duplex.messages.size());
+                assertEquals("interaction.cancel",new org.json.JSONObject(duplex.messages.get(1)).getString("event_type"));
+                assertEquals(1000,duplex.closeCode);
+                assertTrue(duplex.closed && speech.closed);
+                duplex.receive(obj("event_type","interaction.created"));
+                assertEquals(2,calls.size());
+                assertFalse(link.readyForCallAudio());
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void callStopsWaitingForSetupAfterThirtyEightSeconds() {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        SecretaryStore.draft(app,"सभेचा मसुदा");
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var activity=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(activity,calls,0);
+            try {
+                TestSocket duplex=calls.get(1);
+                duplex.receive(obj("event_type","interaction.created"));
+                var looper=shadowOf(android.os.Looper.getMainLooper());
+                looper.idleFor(java.time.Duration.ofSeconds(37));
+                assertFalse(duplex.closed);
+                assertFalse(link.readyForCallAudio());
+                assertEquals(4,calls.size());
+
+                looper.idleFor(java.time.Duration.ofMillis(1100));
+                assertTrue(calls.stream().allMatch(socket -> socket.closed));
+                assertNotNull(DialerTest.find(activity.getWindow().getDecorView(),
+                        "Could not connect to Secretary. Your draft is kept."));
+                assertEquals("सभेचा मसुदा",SecretaryStore.draft(app));
+                calls.get(3).receive(obj("setupComplete",obj()));
+                looper.idleFor(java.time.Duration.ofSeconds(20));
+                assertEquals(4,calls.size());
+                assertFalse(link.readyForCallAudio());
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void transcriptionRecoveryKeepsVoiceAliveAndRejectsToolsUntilSpeechResumes() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="सभेचा मसुदा";
+        SecretaryStore.draft(app,original);
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var activity=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(activity,calls,0);
+            try {
+                TestSocket stt=calls.get(0), duplex=calls.get(1);
+                stt.receive(obj("setupComplete",obj()));
+                duplex.receive(obj("event_type","interaction.created"));
+                assertTrue(link.readyForCallAudio());
+                org.robolectric.util.ReflectionHelpers.setField(activity,"running",true);
+                link.noteUserSpeech();
+                stt.receive(obj("error",obj("code",503)));
+                assertFalse(link.readyForCallAudio());
+
+                var edit=obj("event_type","function_call","call_id","edit-during-recovery","name","write_notice",
+                        "arguments",obj("old",original,"replacement","चुकीचा मसुदा"));
+                duplex.receive(edit);
+                String rejection=duplex.messages.get(duplex.messages.size()-1);
+                assertTrue(rejection.contains("\"is_error\":true"));
+                assertTrue(rejection.contains("Wait for fresh caller speech"));
+                int beforeSilence=duplex.messages.size();
+                byte[] pcm=new byte[3200];
+                java.util.Arrays.fill(pcm,(byte)32);
+                link.send(pcm);
+                assertEquals(beforeSilence,duplex.messages.size());
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(18_600));
+                assertFalse(duplex.closed);
+                assertEquals(4,calls.size());
+                assertTrue(duplex.messages.size()>beforeSilence);
+                for (String message:duplex.messages.subList(beforeSilence,duplex.messages.size())) {
+                    var frame=new org.json.JSONObject(message);
+                    assertEquals("input.audio.append",frame.getString("event_type"));
+                    assertArrayEquals(new byte[6400],android.util.Base64.decode(frame.getString("data"),android.util.Base64.NO_WRAP));
+                }
+                TestSocket restored=calls.get(3);
+                restored.receive(obj("setupComplete",obj()));
+                assertTrue(link.readyForCallAudio());
+                int beforeReplay=duplex.messages.size();
+                duplex.receive(edit);
+                assertEquals(beforeReplay,duplex.messages.size());
+                assertEquals(original,SecretaryStore.draft(app));
+                assertEquals(0,SecretaryStore.last(app));
+                link.send(pcm);
+                assertTrue(restored.messages.get(restored.messages.size()-1).contains("realtimeInput"));
+                assertTrue(duplex.messages.get(duplex.messages.size()-1).contains("input.audio.append"));
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void lateAudioWriteFailureCannotBlockAnAlreadyRecoveredPair() {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(controller.get(),calls);
+            try {
+                TestSocket stt=calls.get(0), voice=calls.get(1);
+                stt.receive(obj("setupComplete",obj()));
+                voice.receive(obj("setupComplete",obj()));
+                stt.beforeNextSend=() -> {
+                    stt.receive(obj("error",obj("code",503)));
+                    shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600));
+                    calls.get(2).receive(obj("setupComplete",obj()));
+                };
+                link.send(new byte[3200]);
+                shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertTrue(link.readyForCallAudio());
+                assertEquals(3,calls.size());
+                assertFalse(voice.closed);
+                int before=voice.messages.size();
+                link.send(new byte[3200]);
+                assertEquals(before+1,voice.messages.size());
+                assertTrue(calls.get(2).messages.get(1).contains("realtimeInput"));
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void backpressureKeepsTranscribeUnlessOnlyItReceivedTheAudio() {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(controller.get(),calls,0);
+            try {
+                TestSocket stt=calls.get(0), duplex=calls.get(1);
+                stt.receive(obj("setupComplete",obj()));
+                duplex.receive(obj("event_type","interaction.created"));
+                duplex.fakeQueueSize=40_000;
+                byte[] pcm=new byte[3200];
+                java.util.Arrays.fill(pcm,(byte)32);
+                link.send(pcm);
+                shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertEquals(3,calls.size());
+                assertEquals(1,stt.messages.size());
+                assertFalse(stt.closed);
+                TestSocket fallback=calls.get(2);
+                fallback.receive(obj("setupComplete",obj()));
+
+                fallback.beforeNextSend=fallback::cancel;
+                link.send(pcm);
+                shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertEquals(2,stt.messages.size());
+                assertTrue(stt.closed);
+                assertEquals(5,calls.size());
+                assertFalse(link.readyForCallAudio());
+                calls.get(3).receive(obj("setupComplete",obj()));
+                calls.get(4).receive(obj("setupComplete",obj()));
+                assertTrue(link.readyForCallAudio());
             } finally { link.close(); }
         }
     }
@@ -1708,6 +1908,8 @@ public class SecretaryTest {
             var calls=new java.util.ArrayList<TestSocket>();
             LiveLink link=offlineCall(a,calls);
             try {
+                calls.get(0).receive(obj("setupComplete",obj()));
+                calls.get(1).receive(obj("setupComplete",obj()));
                 org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
                 a.transcript("सेव्ह करा");
                 assertTrue(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_signature_answer"));
@@ -1720,6 +1922,7 @@ public class SecretaryTest {
                 assertEquals(1,SecretaryStore.last(app));
                 shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(12));
                 assertEquals("Saved",org.robolectric.util.ReflectionHelpers.<String>getField(a,"currentStatus"));
+                assertTrue(link.readyForCallAudio());
                 assertEquals(Integer.valueOf(0),org.robolectric.util.ReflectionHelpers.<Integer>getField(a,"shareId"));
                 android.content.Intent launched;
                 while ((launched=shadowOf(a).getNextStartedActivity())!=null)

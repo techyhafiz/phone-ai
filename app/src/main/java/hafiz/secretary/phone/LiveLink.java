@@ -31,13 +31,16 @@ final class LiveLink implements CallAudio.Input {
     private static final int MAX_TRANSCRIBE_RETRIES = 3;
     private static final int MAX_TOOL_IDS = 4096;
     private static final int MAX_PENDING_TOOLS = 16;
+    private static final long SOCKET_SETUP_MS = 12_000;
+    private static final long CALL_CONNECTION_MS = 38_000;
+    private static final long KEEPALIVE_INTERVAL_MS = 200;
     private static final long STABLE_TRANSCRIBE_MS = 60000;
+    private static final long DUPLEX_CLOSE_GRACE_MS = 1500;
     static final int OCR_TIMEOUT_SECONDS = 120;
     private static final String SILENCE=Base64.encodeToString(new byte[6400],Base64.NO_WRAP);
-    private boolean started, resuming;
+    private boolean started, resuming, waitingForPair;
     private int model, retries, stallReconnects;
     private int droppedAudio;
-    private volatile boolean audioRecovery;
     private long userSpokeAt;
     private boolean stallFlushed;
     private Call activePhoto;
@@ -67,9 +70,28 @@ final class LiveLink implements CallAudio.Input {
         transcription.connect();
         connectVoice();
     }
+    private final Runnable connectionDeadline=() -> {
+        if (closed || held || readyForCallAudio()) return;
+        Log.i("SecretaryFlow","connection_timeout phase="+(started?"recovery":"startup"));
+        endWithError(started ? "The Secretary call could not reconnect. Your draft is kept."
+                : "Could not connect to Secretary. Your draft is kept.");
+    };
+    private void awaitPair() {
+        if (!waitingForPair) {
+            waitingForPair=true;
+            clearVoiceWatchdog();
+            main.postDelayed(connectionDeadline,CALL_CONNECTION_MS);
+        }
+        updateKeepAlive();
+    }
+    private void clearPairDeadline() {
+        waitingForPair=false;
+        main.removeCallbacks(connectionDeadline);
+    }
     private void ready() {
-        if (closed || held || voice==null || !voice.ready || transcription==null || !transcription.ready) return;
-        audioRecovery=false;
+        updateKeepAlive();
+        if (!readyForCallAudio()) return;
+        clearPairDeadline();
         if (!started) { started=true; ui.connected(); }
         else if (ui.waitingForCallAudio()) ui.connected();
         else {
@@ -78,7 +100,10 @@ final class LiveLink implements CallAudio.Input {
         }
     }
     boolean readyForCallAudio() {
-        return !closed && !held && !audioRecovery && voice!=null && voice.ready && transcription!=null && transcription.ready;
+        return canStreamAudio(voice,transcription);
+    }
+    private boolean canStreamAudio(Socket v,Socket t) {
+        return !held && v!=null && t!=null && v.canSendAudio() && t.canSendAudio();
     }
     void audioStarted() {
         Socket v=voice;
@@ -95,7 +120,7 @@ final class LiveLink implements CallAudio.Input {
         return v!=null && v.duplex;
     }
     void noteUserSpeech() {
-        if (closed || held) return;
+        if (!readyForCallAudio()) return;
         userSpokeAt=SystemClock.elapsedRealtime();
         stallFlushed=false;
         main.removeCallbacks(voiceWatchdog);
@@ -108,9 +133,8 @@ final class LiveLink implements CallAudio.Input {
     }
     private final Runnable voiceWatchdog=new Runnable() {
         @Override public void run() {
-            if (closed || held || userSpokeAt==0) return;
+            if (userSpokeAt==0 || !readyForCallAudio()) return;
             Socket v=voice;
-            if (v==null || !v.ready) return;
             if (!ui.canExpectVoiceReply()) { clearVoiceWatchdog(); return; }
             long silentMs=SystemClock.elapsedRealtime()-userSpokeAt;
             if (!stallFlushed && silentMs>=9500) {
@@ -160,7 +184,7 @@ final class LiveLink implements CallAudio.Input {
         s.stop();
         if (held) { ui.expired(); return; }
         if (statusCode==401 || s.stt && statusCode==403) {
-            ui.failure("Gemini rejected the API key or access. Check the key in Manage. Your draft is kept.");
+            endWithError("Gemini rejected the API key or access. Check the key in Manage. Your draft is kept.");
             return;
         }
         if (s.stt) {
@@ -168,16 +192,31 @@ final class LiveLink implements CallAudio.Input {
             ui.transcriptionGap();
             if (s.readyAt>0 && SystemClock.elapsedRealtime()-s.readyAt>=STABLE_TRANSCRIBE_MS) retries=0;
             if (++retries>MAX_TRANSCRIBE_RETRIES) {
-                ui.failure("Transcription unavailable. Check your connection or quota. Your draft is kept.");
+                endWithError("Transcription unavailable. Check your connection or quota. Your draft is kept.");
                 return;
             }
             ui.status("Reconnecting transcription…");
+            awaitPair();
             main.postDelayed(() -> renew(s),500L << (retries-1));
         } else {
             voiceInterrupted();
-            if (++model >= LIVE.length) { ui.failure("Voice unavailable. Check your key, connection or quota."); return; }
+            if (++model >= LIVE.length) {
+                String message=switch (statusCode) {
+                    case 400 -> "Gemini rejected the voice setup.";
+                    case 403 -> "Gemini denied access to the voice model. Check the key in Manage.";
+                    case 408, 504 -> "The Gemini voice connection timed out.";
+                    case 429 -> "Gemini voice quota exceeded.";
+                    default -> "Voice unavailable. Try again in a moment.";
+                };
+                endWithError(message+" Your draft is kept.");
+                return;
+            }
             connectVoice();
         }
+    }
+    private void endWithError(String message) {
+        close();
+        ui.failure(message);
     }
     private void voiceInterrupted() {
         clearVoiceWatchdog();
@@ -188,48 +227,61 @@ final class LiveLink implements CallAudio.Input {
 
     @Override public synchronized void send(byte[] pcm) {
         Socket v=voice, t=transcription;
-        if (closed || held || audioRecovery || v==null || !v.ready || t==null || !t.ready) return;
+        if (!canStreamAudio(v,t)) return;
         long voiceBytes=v.ws.queueSize(), transcribeBytes=t.ws.queueSize();
         long queued=Math.max(voiceBytes,transcribeBytes);
         if (queued>AUDIO_DROP_QUEUE_BYTES) {
             if (++droppedAudio==1) Log.i("SecretaryFlow","paired_audio_backpressure bytes="+queued);
             if (queued>AUDIO_FAIL_QUEUE_BYTES || droppedAudio>=MAX_CONSECUTIVE_DROPPED_AUDIO
-                    || CallAudio.audible(pcm,0,pcm.length)) recoverAudio(voiceBytes>=transcribeBytes?v:t);
+                    || CallAudio.audible(pcm,0,pcm.length)) recoverAudio(voiceBytes>=transcribeBytes?v:t,null);
             return;
         }
         droppedAudio=0;
         String encoded = Base64.encodeToString(pcm,Base64.NO_WRAP);
-        if (!t.audio(encoded)) recoverAudio(t);
-        else if (!v.audio(encoded)) recoverAudio(v);
+        if (!t.audio(encoded)) recoverAudio(t,null);
+        else if (!v.audio(encoded)) recoverAudio(v,t);
     }
-    private void recoverAudio(Socket socket) {
-        audioRecovery=true;
+    private void recoverAudio(Socket socket,Socket partialTranscription) {
+        droppedAudio=0;
+        socket.audioStalled=true;
+        if (partialTranscription!=null) partialTranscription.audioStalled=true;
         main.post(() -> {
-            if (!socket.current()) return;
-            // A partial speech turn cannot authorize edits or export after a transport discontinuity.
-            if (!socket.stt && transcription!=null && transcription.current()) renew(transcription);
-            failed(socket);
+            // Discard the transcription if it received a frame that the voice model missed.
+            if (partialTranscription!=null && partialTranscription.current()) renew(partialTranscription);
+            socket.fail("audio_write",0);
         });
+    }
+    private boolean needsKeepAlive() {
+        return !closed && (held || started && !readyForCallAudio());
+    }
+    private void updateKeepAlive() {
+        main.removeCallbacks(keepAlive);
+        if (needsKeepAlive()) main.postDelayed(keepAlive,KEEPALIVE_INTERVAL_MS);
+    }
+    private void sendSilence(Socket socket) {
+        if (socket!=null && socket.canSendAudio() && socket.ws.queueSize()<AUDIO_DROP_QUEUE_BYTES
+                && !socket.audio(SILENCE)) socket.fail("keepalive_write",0);
     }
     private final Runnable keepAlive=new Runnable() {
         @Override public void run() {
-            if (closed || !held) return;
-            if (voice!=null && voice.ready && voice.ws.queueSize()<AUDIO_DROP_QUEUE_BYTES && !voice.audio(SILENCE)) failed(voice);
-            if (transcription!=null && transcription.ready && transcription.ws.queueSize()<AUDIO_DROP_QUEUE_BYTES
-                    && !transcription.audio(SILENCE)) failed(transcription);
-            main.postDelayed(this,200);
+            if (!needsKeepAlive()) return;
+            sendSilence(voice);
+            sendSilence(transcription);
+            updateKeepAlive();
         }
     };
     synchronized void hold() {
         if (closed || held) return;
         held=true;
         cardGeneration++;
+        clearPairDeadline();
         clearVoiceWatchdog();
         cancelPhoto();
         keepAlive.run();
     }
     synchronized boolean resume() {
-        if (closed || !held || voice==null || !voice.ready || transcription==null || !transcription.ready) return false;
+        if (closed || !held || voice==null || transcription==null || !voice.canSendAudio()
+                || !transcription.canSendAudio()) return false;
         main.removeCallbacks(keepAlive);
         cardGeneration++;
         held=false;
@@ -283,7 +335,8 @@ final class LiveLink implements CallAudio.Input {
         if (closed) return;
         closed=true;
         main.removeCallbacksAndMessages(null);
-        if (voice!=null) voice.stop();
+        cancelPhoto();
+        boolean endingDuplex=voice!=null && voice.stop(true);
         if (transcription!=null) transcription.stop();
         // Evicting idle TLS sockets closes network FDs and must not run on the main thread.
         Thread cleanup=new Thread(() -> {
@@ -292,17 +345,19 @@ final class LiveLink implements CallAudio.Input {
             client.dispatcher().executorService().shutdown();
         },"LiveLink close");
         cleanup.setDaemon(true);
-        cleanup.start();
+        if (endingDuplex) main.postDelayed(cleanup::start,DUPLEX_CLOSE_GRACE_MS);
+        else cleanup.start();
     }
 
     private final class Socket extends WebSocketListener {
         final boolean stt, duplex;
-        volatile boolean ready, stopped;
+        volatile boolean ready, stopped, audioStalled;
         WebSocket ws;
         final String name;
-        long readyAt;
+        long connectedAt, readyAt;
         boolean greetingSent;
-        private final Runnable setupDeadline=() -> { if (!ready) failed(this); };
+        private boolean duplexCreateSent;
+        private final Runnable setupDeadline=() -> { if (!ready) fail("setup_timeout",408); };
         private final Runnable rotation=() -> renew(this);
         private final Runnable stableVoice=() -> { if (current() && ready) stallReconnects=0; };
         Socket(boolean stt) {
@@ -311,16 +366,27 @@ final class LiveLink implements CallAudio.Input {
             duplex=!stt && "gemini-live-duplex-1".equals(name);
         }
         boolean current() { return !closed && !stopped && this==(stt ? transcription : voice); }
+        boolean canSendAudio() { return ready && !audioStalled && current(); }
         void connect() {
+            awaitPair();
+            connectedAt=SystemClock.elapsedRealtime();
             ws=sockets.newWebSocket(auth(duplex?INTERACTIONS:BIDI).build(),this);
-            main.postDelayed(setupDeadline,18000);
+            main.postDelayed(setupDeadline,SOCKET_SETUP_MS);
         }
-        void postControl(JSONObject payload) {
-            if (!current()) return;
+        boolean postControl(JSONObject payload) {
+            if (!current()) return false;
             if (ws.queueSize()>CONTROL_FAIL_QUEUE_BYTES || !ws.send(payload.toString())) {
                 Log.i("SecretaryFlow","ws_control_fail stt="+stt+" model="+name+" q="+ws.queueSize());
                 main.post(() -> failed(this));
+                return false;
             }
+            return true;
+        }
+        private void fail(String reason,int statusCode) {
+            if (!current()) return;
+            Log.i("SecretaryFlow","socket_failure stt="+stt+" model="+name+" phase="+(ready?"active":"setup")
+                    +" reason="+reason+" status="+statusCode+" elapsed_ms="+(SystemClock.elapsedRealtime()-connectedAt));
+            failed(this,statusCode);
         }
         @Override public void onOpen(WebSocket socket, Response response) {
             main.post(() -> {
@@ -333,9 +399,9 @@ final class LiveLink implements CallAudio.Input {
                 }
                 String prompt=system(ui.snapshot(),resuming);
                 if (duplex) {
-                    // Append official verbatim BC=LOW + INT=LOW steering blocks for Duplex 1 fallback.
+                    // Append the documented backchannel and interruption settings for Duplex.
                     // Source: https://aistudio.google.com/docs/live-api/duplex.md#tuning-duplex-behavior
-                    postControl(obj("event_type","interaction.create","model",name,"store",false,
+                    duplexCreateSent=postControl(obj("event_type","interaction.create","model",name,"store",false,
                             "system_instruction",prompt+"\n\n"+DUPLEX_KNOBS,
                             "tools",tools(true),"generation_config",obj("thinking_level","low")));
                 } else {
@@ -364,6 +430,7 @@ final class LiveLink implements CallAudio.Input {
         }
         @Override public void onMessage(WebSocket socket,okio.ByteString data) { onMessage(socket,data.utf8()); }
         @Override public void onMessage(WebSocket socket,String raw) {
+            if (stopped || closed) return;
             // Parse JSON and decode base64 PCM on OkHttp's reader thread to keep the main UI thread jitter-free.
             final JSONObject parsed;
             final java.util.List<byte[]> pcmChunks;
@@ -422,12 +489,22 @@ final class LiveLink implements CallAudio.Input {
         private final java.util.Map<String,String> transcriptSources=new java.util.HashMap<>();
         void receive(JSONObject event,java.util.List<byte[]> pcmChunks) throws JSONException {
             String type=event.optString("event_type");
-            if (event.has("error") || event.has("goAway") || type.equals("error") ||
-                    type.equals("interaction.requires_reconnection") || type.equals("interaction.completed")) {
+            String reason=switch (type) {
+                case "error" -> "service_error";
+                case "interaction.requires_reconnection" -> "server_reconnect";
+                case "interaction.completed" -> "interaction_completed";
+                case "interaction.status_update" -> switch (event.optString("status")) {
+                    case "failed" -> "interaction_failed";
+                    case "cancelled" -> "interaction_cancelled";
+                    case "completed" -> "interaction_completed";
+                    default -> "";
+                };
+                default -> "";
+            };
+            if (!reason.isEmpty() || event.has("error") || event.has("goAway")) {
                 JSONObject error=event.optJSONObject("error");
-                int code=serviceStatus(error==null?event:error);
-                Log.i("SecretaryFlow","socket_failure_code stt="+stt+" model="+name+" status="+code);
-                failed(this,code);
+                if (reason.isEmpty()) reason=event.has("goAway") ? "server_go_away" : "service_error";
+                fail(reason,serviceStatus(error==null?event:error));
                 return;
             }
             boolean setup=duplex?type.equals("interaction.created") || type.equals("interaction.connected")
@@ -436,13 +513,17 @@ final class LiveLink implements CallAudio.Input {
                 ready=true;
                 readyAt=SystemClock.elapsedRealtime();
                 main.removeCallbacks(setupDeadline);
-                Log.i("SecretaryFlow","socket_ready stt="+stt+" model="+name);
+                Log.i("SecretaryFlow","socket_ready stt="+stt+" model="+name+" setup_ms="+(readyAt-connectedAt));
                 if (stt) main.postDelayed(rotation,560000);
                 else main.postDelayed(stableVoice,60000);
                 LiveLink.this.ready();
                 return;
             }
-            if (!ready || (!held && !readyForCallAudio())) return;
+            if (!ready) return;
+            if (!held && !readyForCallAudio()) {
+                if (!stt) receiveTools(event,type);
+                return;
+            }
             JSONObject content = event.optJSONObject("serverContent");
             if (stt) {
                 if (held || content==null) return;
@@ -490,13 +571,16 @@ final class LiveLink implements CallAudio.Input {
             for (byte[] pcm:pcmChunks) ui.play(pcm);
             if (type.equals("output.audio.stop") || (type.equals("interaction.status_update") && "idle".equals(event.optString("status"))))
                 ui.assistantTurnDone();
-            if (type.equals("function_call")) invoke(event);
             if (content!=null) {
                 if (content.optBoolean("interrupted")) ui.interrupted();
                 JSONObject spoken=content.optJSONObject("outputTranscription");
                 if (spoken!=null) ui.assistantText(spoken.optString("text"));
                 if (content.optBoolean("turnComplete")) ui.assistantTurnDone();
             }
+            receiveTools(event,type);
+        }
+        private void receiveTools(JSONObject event,String type) throws JSONException {
+            if (type.equals("function_call")) invoke(event);
             JSONObject cancel = event.optJSONObject("toolCallCancellation");
             if (cancel!=null) {
                 JSONArray ids=cancel.optJSONArray("ids");
@@ -505,7 +589,7 @@ final class LiveLink implements CallAudio.Input {
                     if (validToolId(id) && remember(id) && pendingTools.contains(id)) cancelled.add(id);
                     if (!current()) return;
                 }
-                ui.interrupted();
+                if (held || readyForCallAudio()) ui.interrupted();
             }
             JSONObject tc=event.optJSONObject("toolCall");
             if (tc!=null) {
@@ -518,16 +602,21 @@ final class LiveLink implements CallAudio.Input {
         private final java.util.Set<String> pendingTools=new java.util.HashSet<>();
         private final java.util.Set<String> acknowledgedTools=new java.util.HashSet<>();
         private int serviceStatus(JSONObject error) {
-            if (error==null) return 0;
             int numeric=error.optInt("code");
             if (numeric>=400 && numeric<600) return numeric;
-            return switch (error.optString("status",error.optString("code")).toUpperCase(java.util.Locale.ROOT)) {
+            int named=namedServiceStatus(error.optString("code"));
+            return named==0 ? namedServiceStatus(error.optString("status")) : named;
+        }
+        private int namedServiceStatus(String code) {
+            return switch (code.toUpperCase(java.util.Locale.ROOT)) {
                 case "UNAUTHENTICATED", "INVALID_API_KEY" -> 401;
                 case "PERMISSION_DENIED", "FORBIDDEN" -> 403;
-                case "RESOURCE_EXHAUSTED", "RATE_LIMIT_EXCEEDED" -> 429;
-                case "INVALID_ARGUMENT" -> 400;
+                case "RESOURCE_EXHAUSTED", "RATE_LIMIT_EXCEEDED", "QUOTA_EXCEEDED" -> 429;
+                case "INVALID_ARGUMENT", "FAILED_PRECONDITION" -> 400;
                 case "NOT_FOUND" -> 404;
+                case "INTERNAL", "INTERNAL_ERROR" -> 500;
                 case "UNAVAILABLE" -> 503;
+                case "DEADLINE_EXCEEDED" -> 504;
                 default -> 0;
             };
         }
@@ -545,6 +634,10 @@ final class LiveLink implements CallAudio.Input {
             String function=event.optString("name");
             if (!function.matches("[a-z_]{1,40}")) {
                 reply(id,"unknown",obj("error","Invalid tool name"));
+                return;
+            }
+            if (!held && !readyForCallAudio()) {
+                reply(id,function,obj("error","Audio is reconnecting. Wait for fresh caller speech before using tools."));
                 return;
             }
             if (pendingTools.size()>=MAX_PENDING_TOOLS) {
@@ -613,21 +706,22 @@ final class LiveLink implements CallAudio.Input {
             }
         }
         @Override public void onFailure(WebSocket socket,Throwable error, Response response) {
-            Log.i("SecretaryFlow","ws_failure stt="+stt+" model="+name+" err="+(error==null?"null":error.getClass().getSimpleName()));
             int statusCode=response==null?0:response.code();
             if (response!=null && response.body()!=null) response.close();
-            main.post(() -> failed(this,statusCode));
+            String reason=response==null ? "transport_"+(error==null?"failure":error.getClass().getSimpleName()) : "upgrade_failed";
+            main.post(() -> fail(reason,statusCode));
         }
         @Override public void onClosing(WebSocket socket,int code,String reason) {
-            Log.i("SecretaryFlow","ws_closing stt="+stt+" model="+name+" code="+code);
-            main.post(() -> failed(this));
+            main.post(() -> fail("websocket_close_"+code,0));
         }
         @Override public void onClosed(WebSocket socket,int code,String reason) {
-            Log.i("SecretaryFlow","ws_closed stt="+stt+" model="+name+" code="+code);
-            main.post(() -> failed(this));
+            main.post(() -> fail("websocket_close_"+code,0));
         }
         void stop() {
-            if (stopped) return;
+            stop(false);
+        }
+        boolean stop(boolean hangup) {
+            if (stopped) return false;
             ready=false;
             stopped=true;
             main.removeCallbacks(setupDeadline);
@@ -638,7 +732,15 @@ final class LiveLink implements CallAudio.Input {
             acknowledgedTools.clear();
             handled.clear();
             transcriptSources.clear();
-            if (ws!=null) ws.cancel();
+            if (ws==null) return false;
+            // Ending the WebSocket alone can leave the Duplex interaction active until idle expiry.
+            // https://aistudio.google.com/docs/live-api/live-interactions#session-lifecycle
+            if (hangup && duplexCreateSent && ws.queueSize()<=CONTROL_FAIL_QUEUE_BYTES
+                    && ws.send(obj("event_type","interaction.cancel").toString()) && ws.close(1000,null)) {
+                return true;
+            }
+            ws.cancel();
+            return false;
         }
     }
 

@@ -1,6 +1,30 @@
 # Phone AI preview checks
 
-In 1.1.6, signing uses one spoken yes-or-no answer after draft approval. See the [1.1.5 stabilization report](Stabilization.md) for the earlier reliability checks and the last live Gemini test.
+See the [1.1.5 stabilization report](Stabilization.md) for the earlier reliability checks.
+
+## Version 1.1.8
+
+- An unanswered connection attempt times out after 12 seconds. Startup and reconnection each share a 38-second limit across the voice and transcription attempts. When the limit expires, the app ends the call, keeps the draft and offers a retry.
+- During reconnection, the app sends silence to the healthy connection. Microphone audio resumes when voice and transcription are both ready. Tool requests that arrive during this gap get a response asking Gemini to wait for fresh caller speech. Replaying those requests after recovery leaves the draft intact.
+- Audio write failures apply to the socket that encountered them. A busy voice connection leaves Transcribe running when neither socket received the frame. If only Transcribe got the frame, the app discards that partial transcription by replacing the affected connection.
+- All 130 offline tests passed. Simulated failures exercised the connection deadline, audio recovery, tool requests during disconnection and a late write error from a retired connection.
+- A handset run opened one live connection per model. Both reached setup readiness. The run stopped during speech replay before the simulated interruption, so live draft resumption remains unverified.
+
+## Version 1.1.7
+
+- The live probe opened one WebSocket for Gemini Live Duplex 1 and one for Gemini Transcribe Live 1. Both accepted the app's setup format and stayed open for 131 seconds with zero reconnects. The probe sent 1,290 and 1,300 audio frames, respectively. Transcribe returned four final segments, including the change from 4 PM to 5 PM. Duplex returned audio and made three tool requests, including a draft edit. Tool results were simulated.
+- The earlier Duplex rejection could not be reproduced. Its exact reason was lost when the earlier probe reported the service code as unclassified.
+- The app now handles a failed Duplex status immediately and retains the live Transcribe connection while switching voice models. It records whether failures happen during setup or during the call and classifies recognized service errors.
+- Hang-up sends a cancellation to Google before closing the Duplex socket. The app gives the queued cancellation a bounded window to reach the service, including when the caller hangs up during setup. [Google Live Interactions session lifecycle](https://aistudio.google.com/docs/live-api/live-interactions#client-events)
+- All 126 local tests passed, including failed setup, quota fallback, stale acknowledgements and hang-up during setup. Lint reported zero errors and 14 warnings. The 1.1.7 preview APK uses the same signing certificate as 1.1.6.
+
+## Version 1.1.6
+
+Signing uses one spoken yes-or-no answer after draft approval.
+
+All 124 local tests passed. They cover signed PDFs on phones with and without a screen lock, saving without a signature, cancellation, duplicate replies, and save-only and share requests.
+
+Three checks passed on the connected Android phone. Android opened an exported multi-page PDF, rendered a signed letterhead, and read the encrypted original through the app's read-only sharing URI. This run checked the URI without launching a recipient app. The temporary preview and test runner were removed after the checks.
 
 ## Version 1.1.4
 
