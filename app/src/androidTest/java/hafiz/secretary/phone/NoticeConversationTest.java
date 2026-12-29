@@ -36,22 +36,24 @@ public class NoticeConversationTest {
     private final String topic;
     private final String location;
     private final int locale;
+    private final int wording;
     private int turns;
 
-    @Parameterized.Parameters(name="{0} notice, {1} Hall, language {2}")
+    @Parameterized.Parameters(name="{0} notice, {1} Hall, language {2}, wording {3}")
     public static List<Object[]> conversations() {
         var cases=new ArrayList<Object[]>();
         for (int topic=0;topic<TOPICS.length;topic++) {
             for (int hall=0;hall<LOCATIONS.length;hall++) {
-                cases.add(new Object[]{TOPICS[topic],LOCATIONS[hall],(topic+hall)%3});
+                cases.add(new Object[]{TOPICS[topic],LOCATIONS[hall],(topic+hall)%3,(topic+2*hall)%3});
             }
         }
         return cases;
     }
-    public NoticeConversationTest(String topic,String location,int locale) {
+    public NoticeConversationTest(String topic,String location,int locale,int wording) {
         this.topic=topic;
         this.location=location;
         this.locale=locale;
+        this.wording=wording;
     }
     @BeforeClass public static void openSecretaryOnEmulator() {
         assertTrue("Use a disposable Android emulator",Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish"));
@@ -87,7 +89,8 @@ public class NoticeConversationTest {
         String draft=opening+"\n"+localized("बैठक","बैठक","Meeting")+" 4:00 PM · "+hall
                 +"\nParking Rules apply.\nDiscuss Parking Rules.";
         String moved=draft.replace(hall,room);
-        String later=moved.replace("4:00 PM","5:00 PM");
+        String nextTime=switch (wording) { case 0 -> "5:00 PM"; case 1 -> "6:30 PM"; default -> "9:15 AM"; };
+        String later=moved.replace("4:00 PM",nextTime);
         String plural=later.replace("Parking Rules","Visitor Rules");
         String returned=later.replace(room,hall);
         String card=localized("ओळखपत्र आणा.","पहचान पत्र लाएँ।","Bring your membership card.");
@@ -109,6 +112,7 @@ public class NoticeConversationTest {
         });
         turn(localized("मसुदा दाखवा","मसौदा दिखाओ","Show the draft"),activity -> {
             showTicket[0]=read(activity).optString("ticket");
+            assertTrue(tool(activity,"show",obj("text",draft)).optBoolean("displayed"));
             assertFalse(edit(activity,hall,"Wrong Room").optBoolean("draft_updated"));
             assertEquals(draft,body(activity));
         });
@@ -117,7 +121,9 @@ public class NoticeConversationTest {
             assertFalse(tool(activity,"write_notice",obj("ticket",showTicket[0],"old",room,"replacement","Wrong Room"))
                     .optBoolean("draft_updated"));
         });
-        turn("Change the meeting time from 4:00 PM to 5:00 PM.",activity -> assertEquals(later,body(activity)));
+        String timeEdit=wording==0 ? "Change the meeting time from 4:00 PM to "+nextTime+"."
+                : substitute("4:00 PM",nextTime);
+        turn(timeEdit,activity -> assertEquals(later,body(activity)));
         turn(substitute("Parking Rules","Visitor Rules"),activity -> {
             JSONObject result=edit(activity,"Parking Rules apply.","Visitor Rules apply.");
             assertTrue(result.optString("error").contains("more than once"));
@@ -141,16 +147,20 @@ public class NoticeConversationTest {
             assertTrue(edit(activity,"Discuss Parking Rules.","Discuss Parking Rules.\n"+card).optBoolean("draft_updated"));
             assertEquals(appended,body(activity));
         });
-        turn("Read it back.",activity -> {
+        String readOrKeep=wording==1 ? "Do not change "+hall+" to a different location."
+                : localized("वाचून दाखवा.","मसौदा पढ़कर सुनाओ।","Read it back.");
+        turn(readOrKeep,activity -> {
             assertFalse(edit(activity,hall,"Wrong Location").optBoolean("draft_updated"));
             assertEquals(appended,body(activity));
         });
         turn("Replace "+oldCard+" with "+newCard+".",activity -> assertEquals(finalDraft,body(activity)));
-        turn("Save it.",activity -> assertTrue(context(activity).optBoolean("waiting_for_signature_answer")));
-        turn("Save without a signature.",activity -> {});
+        turn(localized("फक्त सेव्ह करा.","बस सेव कर दीजिए।","Save it."),
+                activity -> assertTrue(context(activity).optBoolean("waiting_for_signature_answer")));
+        turn(localized("सहीशिवाय सेव्ह करा.","बिना सही के सेव कर दीजिए।","Save without a signature."),activity -> {});
 
         long deadline=SystemClock.elapsedRealtime()+8_000;
         while (SecretaryStore.last(app)==previousNumber && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(20);
+        getInstrumentation().waitForIdleSync();
         screen.onActivity(activity -> assertEquals("",body(activity)));
         int saved=SecretaryStore.last(app);
         assertEquals(previousNumber+1,saved);
@@ -171,6 +181,10 @@ public class NoticeConversationTest {
         return locale==0 ? mr : locale==1 ? hi : en;
     }
     private String substitute(String old,String replacement) {
+        if (wording==1) return localized("नाही, "+old+" ऐवजी "+replacement+" करा.",
+                "नहीं, "+old+" की जगह "+replacement+" लिखिए।","Actually, replace "+old+" with "+replacement+".");
+        if (wording==2) return localized(old+" नको, "+replacement+" करा.",
+                old+" नहीं, "+replacement+" लिखो।","Instead of "+old+", use "+replacement+".");
         return localized(old+" ऐवजी "+replacement+" करा.",old+" की जगह "+replacement+" लिखिए.",
                 "Replace "+old+" with "+replacement+".");
     }

@@ -5,6 +5,8 @@ import java.util.regex.Pattern;
 
 /** A literal replacement dictated by the caller, independent of the model's draft edits. */
 record SpokenEdit(String old, String replacement, boolean all) {
+    private static final String LOCAL_ACTION="(?:करा|कर|ठेवा|ठेव|लिहा|लिही|लावा|बदला|करून\\s+टाका"
+            +"|करो|कर\\s+दो|कर\\s+दीजिए|लिखो|लिखिए|रखो|रखिए|बदल\\s+दो)";
     private static final Pattern REPLACE=Pattern.compile(
             "^(?:please\\s+)?replace\\s+(?<all>all\\s+(?:(?:occurrences|instances)\\s+of\\s+)?)?"
             +"(?<old>.+?)\\s+with\\s+(?<new>.+?)(?<everywhere>\\s+everywhere)?(?:\\s+please)?[.!।]*$",
@@ -15,16 +17,22 @@ record SpokenEdit(String old, String replacement, boolean all) {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern INDIC=Pattern.compile(
             "^(?<old>.+?)(?:\\s+(?:ऐवजी|की\\s+जगह|के\\s+बदले)|\\s*च्या\\s+जागी)\\s+(?<new>.+?)"
-            +"(?:\\s+(?:करा|ठेवा|लिहा|लावा|करून\\s+टाका|कर\\s+दो|कर\\s+दीजिए|लिखो|लिखिए|रखो|रखिए))?[.!।]*$");
+            +"(?:\\s+"+LOCAL_ACTION+"(?:\\s+(?:ना|जी))?)?[.!।]*$");
+    private static final Pattern CONTRAST=Pattern.compile(
+            "^(?<old>.+?)\\s+(?:नको|नाही|नहीं|नही)\\s*,\\s*(?<new>.+?)"
+            +"\\s+"+LOCAL_ACTION+"(?:\\s+(?:ना|जी))?[.!।]*$");
+    private static final Pattern INSTEAD=Pattern.compile(
+            "^instead of (?<old>.+?),\\s*(?:write|use|put)\\s+(?<new>.+?)[.!।]*$",Pattern.CASE_INSENSITIVE);
     private static final Pattern COMPOUND=Pattern.compile(
             "\\s+(?:or|किंवा|या)\\s+|\\s+(?:and|आणि|और)\\s+(?:replace|change|remove|add|बदल|काढ|जोड|हटा|लिख)",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern CLOCK_UNIT=Pattern.compile("\\s+(?:वाजता|वाजले|बजे)$");
     private static final String WORD="[\\p{L}\\p{M}\\p{N}]";
 
     record Match(String exactOld, String updated, boolean ambiguous) {}
 
     static SpokenEdit from(String speech) {
-        String text=speech.trim();
+        String text=speech.trim().replaceFirst("(?i)^(?:actually|no|नाही|नहीं|नही)\\s*,\\s*","");
         if (text.length()>320 || text.contains("?") || COMPOUND.matcher(text).find()
                 || text.matches("(?is).*(?:करू नका|मत बदल|मत लिख|do not replace|don't replace).*")) return null;
         Matcher match=REPLACE.matcher(text);
@@ -32,6 +40,10 @@ record SpokenEdit(String old, String replacement, boolean all) {
         match=CHANGE.matcher(text);
         if (match.matches()) return values(match,false);
         match=INDIC.matcher(text);
+        if (match.matches()) return values(match,false);
+        match=CONTRAST.matcher(text);
+        if (match.matches()) return values(match,false);
+        match=INSTEAD.matcher(text);
         return match.matches() ? values(match,false) : null;
     }
 
@@ -39,7 +51,9 @@ record SpokenEdit(String old, String replacement, boolean all) {
         String old=clean(match.group("old"));
         String replacement=clean(match.group("new"));
         if (old.length()<2 || replacement.isEmpty() || old.length()>130 || replacement.length()>130
-                || replacement.contains("[?]") || old.equalsIgnoreCase(replacement)) return null;
+                || replacement.contains("[?]") || old.equals(replacement)) return null;
+        // Leave corrections such as “चार ऐवजी पाच वाजता” to the time parser.
+        if (CLOCK_UNIT.matcher(replacement).find() && !CLOCK_UNIT.matcher(old).find()) return null;
         return new SpokenEdit(old,replacement,all);
     }
 

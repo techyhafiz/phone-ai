@@ -1766,16 +1766,42 @@ public class SecretaryTest {
         guide.heard("कल शाम पांच बजे मीटिंग है, नोटिस बनाओ");
         assertEquals("hi",guide.language());
         assertEquals("क्या हस्ताक्षर लगाएँ?",guide.text(SigningGuide.Cue.ASK_SIGN));
-        guide.heard("हिंदी में समझाओ, नोटिस मराठी में बनाओ");
-        assertEquals("hi",guide.language());
         guide.heard("उद्या दुपारी पाच वाजता मीटिंग आहे, नोटीस पाठवा");
         assertEquals("mr",guide.language());
         assertEquals("सही लावायची आहे का?",guide.text(SigningGuide.Cue.ASK_SIGN));
-        // Isolated English word does not switch spoken language away from Marathi.
         guide.heard("meeting");
         assertEquals("mr",guide.language());
         guide.heard("please send this notice on whatsapp");
         assertEquals("en",guide.language());
+
+        guide.heard("हिंदी में समझाओ, नोटिस मराठी में बनाओ");
+        assertEquals("hi",guide.language());
+        guide.heard("उद्या दुपारी पाच वाजता मीटिंग आहे, नोटीस पाठवा");
+        assertEquals("hi",guide.language());
+        guide.heard("Please switch to English");
+        assertEquals("en",guide.language());
+        guide.heard("मसुदा मराठीत लिहा");
+        assertEquals("en",guide.language());
+        guide.heard("मराठीत बोला");
+        assertEquals("mr",guide.language());
+    }
+
+    @Test public void englishReplyDiscardsMarathiAudioAndReleasesVerifiedEnglishInOrder() {
+        EnglishReply reply=new EnglishReply();
+        byte[] first={1}, second={2};
+        var played=new java.util.ArrayList<byte[]>();
+        reply.buffer(first);
+        assertEquals(EnglishReply.State.REJECTED,reply.heard("मी इंग्रजीत बोलत आहे."));
+        reply.drain(played::add);
+        assertTrue(played.isEmpty());
+
+        reply.reset();
+        reply.buffer(first);
+        assertEquals(EnglishReply.State.WAITING,reply.heard("The "));
+        reply.buffer(second);
+        assertEquals(EnglishReply.State.ACCEPTED,reply.heard("change is ready."));
+        reply.drain(played::add);
+        assertEquals(java.util.List.of(first,second),played);
     }
 
     @Test public void duplexUserTranscriptDeltaNeverTriggersAssistantEcho() throws Exception {

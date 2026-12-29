@@ -64,9 +64,15 @@ final class NoticeSession {
     private static final Pattern NON_EDIT=Pattern.compile("(?i)^(?:हॅलो|हेलो|hello|hi|हो|हं|हाँ|हां|yes|no|नाही|नहीं|ठीक आहे|"
             +"ठीक है|ok(?:ay)?|बरोबर(?: आहे)?|done|झालं|झाले|धन्यवाद|thank(?:s| you)|"
             +"दाखवा|वाचा|नोटीस दाखवा|मसुदा दाखवा|show (?:it|the draft)|read (?:it|the draft))[.!?।]*$");
-    private static final Pattern READ_OR_STATUS=Pattern.compile("(?i)^(?:मसुदा |नोटीस |वेळ |नाव )?"
+    private static final Pattern READ_OR_STATUS=Pattern.compile("(?i)^(?:please\\s+|कृपया\\s+)?"
+            +"(?:(?:मसुदा|नोटीस|सूचना|वेळ|नाव|मसौदा|नोटिस|समय|नाम)\\s+)?"
             +"(?:झालं का|झालंय का|हो गया क्या|दाखवा|दाखव|वाचून दाखवा|वाचून सांगा|"
-            +"पुन्हा सांगा|दिखाओ|पढ़कर सुनाओ|किती वाजता|काय लिहिलं|read it back|repeat that|is it done)[.!?।]*$");
+            +"पुन्हा सांगा|दिखाओ|दिखाइए|पढ़कर सुनाओ|पढ़कर सुनाइए|किती वाजता|काय लिहिलं|"
+            +"(?:show|read) (?:me )?(?:it|(?:the )?(?:draft|notice))(?: back)?|repeat that|is it done)[.!?।]*$");
+    private static final Pattern NO_EDIT=Pattern.compile("(?is)^(?:please\\s+)?(?:"
+            +"(?:don't|don’t|do not)\\s+(?:edit|change|replace|remove|add|rewrite)\\b.*"
+            +"|(?:बदलू|बदल|लिहू|काढू|जोडू)\\s+नका|.*\\s+(?:बदलू|लिहू|काढू|जोडू)\\s+नका[.!।]*"
+            +"|(?:.*\\s+)?मत\\s+(?:बदलो|बदलना|लिखो|हटाओ|जोड़ो)[.!।]*)$");
     private static final Pattern DETAILS=Pattern.compile(
             "[\\p{Nd}₹]|वाज|बजे|सकाळ|संध्याकाळ|दुपार|तारीख|दिनांक|रुपय|रक्कम|फ्लॅट|श्री[. ]|नाव[: ]|बैठक|मीटिंग|"
             +"\\b(time|meeting|flat|date|amount|rupees|venue|name|am|pm)\\b",Pattern.CASE_INSENSITIVE);
@@ -192,7 +198,8 @@ final class NoticeSession {
         boolean stop=STOP.matcher(stripNoChangesLead(value)).find();
         if (selection) { revoke(); return false; }
         if (KEEP.matcher(value.trim()).matches() && checks.mayKeep()) { checks.keep(); checkpoint(); }
-        else if (!explicitIssue(value) && (signatureAnswer(value)==null || !approved())
+        else if (!NO_EDIT.matcher(value.trim()).matches() && !SigningGuide.languageOnly(value)
+                && !explicitIssue(value) && (signatureAnswer(value)==null || !approved())
                 && checks.listen(value,draft,correcting(value))) checkpoint();
         boolean correction=correctionPending();
         if (correction) reviewAt=-1;
@@ -290,6 +297,7 @@ final class NoticeSession {
         boolean finishingAfterCorrection=explicitIssue(words) && checks.hasPendingChange();
         boolean nonEditUtterance=photoAt!=speechId && (!finishingAfterCorrection && explicitIssue(words)
                 || NON_EDIT.matcher(words.trim()).matches() || READ_OR_STATUS.matcher(words.trim()).matches()
+                || KEEP.matcher(words.trim()).matches() || NO_EDIT.matcher(words.trim()).matches()
                 || SigningGuide.languageOnly(words));
         if (!undo && (nonEditUtterance || asksForNewDraft(words) || UNDO.matcher(words.trim()).matches()) && pickedAt!=speechId)
             return "This utterance does not request an edit.";

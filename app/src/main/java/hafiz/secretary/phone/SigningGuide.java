@@ -67,9 +67,9 @@ final class SigningGuide {
     private record LanguageRequest(String language, int start, int end) {}
     private static Pattern speechRequest(String aliases) {
         String language="(?:"+aliases+")";
-        String englishAction="(?:speak|talk|reply|respond|answer|explain)";
+        String englishAction="(?:(?:speak|talk|reply|respond|answer|explain)(?:\\s+to me)?(?:\\s+in)?|switch to)";
         String localAction="(?:बोलिए|बोलिये|बोलो|बोला|बोल|सांगा|समझाइए|समझाओ|समझा|बताओ|बताइए|बात करें|बात करो|bolo|boliye)";
-        return Pattern.compile("(?<![\\p{L}\\p{M}])(?:"+englishAction+"(?:\\s+to me)?(?:\\s+in)?\\s+"+language
+        return Pattern.compile("(?<![\\p{L}\\p{M}])(?:"+englishAction+"\\s+"+language
                 +"|"+language+"(?:\\s*(?:मध्ये|मधे|में|मे|mein|me|madhe))?\\s+"+localAction
                 +")(?![\\p{L}\\p{M}])",Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
@@ -84,7 +84,7 @@ final class SigningGuide {
         return previous;
     }
     private static LanguageRequest request(String words) {
-        if (words==null || words.isBlank()) return null;
+        if (words==null || words.isBlank() || SpokenEdit.from(words)!=null) return null;
         LanguageRequest found=request(SPEAK_HI,"hi",words,null);
         found=request(SPEAK_MR,"mr",words,found);
         return request(SPEAK_EN,"en",words,found);

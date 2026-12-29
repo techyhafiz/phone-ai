@@ -821,9 +821,10 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     void assistantText(String delta) {
         if (delta.isEmpty()) return;
         if (englishRequested()) {
+            boolean rejected=englishReply.state()==EnglishReply.State.REJECTED;
             var state=englishReply.heard(delta);
             if (state==EnglishReply.State.REJECTED) {
-                requestEnglishReply();
+                if (!rejected) requestEnglishReply();
                 return;
             }
             if (state==EnglishReply.State.ACCEPTED) releaseEnglishReply();
@@ -855,7 +856,10 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     }
     private void requestEnglishReply() {
         handler.removeCallbacks(englishReplyDeadline);
-        if (englishRetrySent) return;
+        if (englishRetrySent) {
+            status("English reply unavailable · ask again");
+            return;
+        }
         englishRetrySent=true;
         if (audio!=null) audio.interrupt();
         status("Waiting for an English reply");
@@ -875,7 +879,6 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 .replace('ं',' ').replaceAll("\\s+"," ").trim();
     }
     private boolean isAssistantEcho(String text,long now) {
-        if (SigningGuide.requestsLanguage(text)) return false;
         boolean recentlySpoken=(audio!=null && (audio.speaking() || (audio.lastAudibleAt()>0 && now-audio.lastAudibleAt()<2600)))
                 || (lastAssistantTextAt>0 && now-lastAssistantTextAt<2600);
         if (!recentlySpoken) return false;
@@ -886,7 +889,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (spoken.isEmpty()) return false;
         String heard=echoKey(comparable);
         if (heard.length()>=10 && (" "+spoken+" ").contains(" "+heard+" ")) return true;
-        if (NoticeSession.correcting(text) || NoticeSession.explicitIssue(text)) return false;
+        if (SigningGuide.requestsLanguage(text) || NoticeSession.correcting(text) || NoticeSession.explicitIssue(text)) return false;
         String[] words=heard.split(" ");
         if (words.length>=3) {
             int matched=0;
