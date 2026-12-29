@@ -46,3 +46,6 @@ adb shell am instrument -w -r -e class "$package.EmulatorTest" -e emulatorChecks
 verify_run "$out/instrumentation.txt" 3
 wait "$inject"
 trap - EXIT
+
+adb shell am instrument -w -r -e class "$package.NoticeConversationTest" "$runner" | tee "$out/notice-conversations.txt"
+verify_run "$out/notice-conversations.txt" 100

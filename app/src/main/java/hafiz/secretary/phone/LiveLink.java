@@ -300,7 +300,7 @@ final class LiveLink implements CallAudio.Input {
         Socket v=voice;
         if (closed || v==null || !v.ready || (!held && !readyForCallAudio())) return;
         int generation=++cardGeneration;
-        String event="SECRETARY APP EVENT\n"+message;
+        String event="SECRETARY APP EVENT\nSpeak in "+ui.spokenLanguage()+". "+message;
         Log.i("SecretaryFlow","cue_send duplex="+v.duplex+" len="+message.length());
         if (!v.duplex) {
             v.postControl(userTurn(event));

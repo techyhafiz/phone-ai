@@ -24,6 +24,7 @@ final class SigningGuide {
         CHECKING("तपशील तपासत आहे…","विवरण जाँच रहे हैं…","Checking details…"),
         CHECK_DRAFT("मसुदा तपासा","मसौदा जाँचें","Check draft"),
         CHECK_EDIT("बदल तपासा","बदलाव जाँचें","Check change"),
+        EDIT_APPLIED("बदल केला","बदलाव कर दिया","Change applied"),
         CHECK_DETAILS("तपशील तपासा","विवरण जाँचें","Review details"),
         PICK_OPTION("योग्य पर्याय निवडा","सही विकल्प चुनें","Choose the right option"),
         NEITHER("दोन्ही नाहीत","दोनों नहीं","Neither"),
@@ -35,9 +36,9 @@ final class SigningGuide {
         }
     }
 
-    private static final Pattern SPEAK_HI=Pattern.compile("(?is)हिंदी\\s*(?:में|मे)\\s*(?:समझा|बोल|बात)|speak\\s+hindi|in\\s+hindi");
-    private static final Pattern SPEAK_MR=Pattern.compile("(?is)मराठी(?:त|\\s*में)\\s*(?:सांगा|बोला|समजा)|speak\\s+marathi|in\\s+marathi");
-    private static final Pattern SPEAK_EN=Pattern.compile("(?is)speak\\s+english|in\\s+english");
+    private static final Pattern SPEAK_HI=speechRequest("हिंदी|हिन्दी|hindi");
+    private static final Pattern SPEAK_MR=speechRequest("मराठीत|मराठी|marathi");
+    private static final Pattern SPEAK_EN=speechRequest("इंग्रजीत|इंग्रजी|इंग्लिश|english");
     private static final Pattern HINDI=Pattern.compile(
             "हिंदी|बताइ[एय]|बताओ|मुझे|मेरा|मेरी|मैं|आपका|कीजिए|कीजिये|कर\\s*दो|कर\\s*दीजिए|करो|हैं|है|हूँ|के\\s*लिए|भेजो|भेज\\s*दो|भेज\\s*दीजिए|"
             +"बनाओ|बनाइए|लिखो|लिखिए|दिखाओ|दिखाइए|बदलो|बदल\\s*दो|बदलिए|नहीं|नही|हाँ|हां|क्या|कब|कहाँ|कितने|बजे|सुबह|दोपहर|शाम|मत|बोलो|बोलिए|"
@@ -52,8 +53,9 @@ final class SigningGuide {
     private static final Pattern ENGLISH_WORDS=Pattern.compile("\\b[a-zA-Z]{2,}\\b");
 
     private String language="mr";
-    void language(String code) { language="en".equals(code) || "hi".equals(code) ? code : "mr"; }
+    private boolean explicit;
     String language() { return language; }
+    boolean explicit() { return explicit; }
     String languageName() { return "hi".equals(language) ? "Hindi" : "en".equals(language) ? "English" : "Marathi"; }
     String text(Cue cue) { return cue.text(language); }
     private static int count(Pattern p,String text) {
@@ -62,14 +64,52 @@ final class SigningGuide {
         while (m.find()) total++;
         return total;
     }
-    void heard(String words) {
-        if (words==null || words.trim().isEmpty()) return;
-        if (SPEAK_HI.matcher(words).find()) { language="hi"; return; }
-        if (SPEAK_MR.matcher(words).find()) { language="mr"; return; }
-        if (SPEAK_EN.matcher(words).find()) { language="en"; return; }
+    private record LanguageRequest(String language, int start, int end) {}
+    private static Pattern speechRequest(String aliases) {
+        String language="(?:"+aliases+")";
+        String englishAction="(?:speak|talk|reply|respond|answer|explain)";
+        String localAction="(?:बोलिए|बोलिये|बोलो|बोला|बोल|सांगा|समझाइए|समझाओ|समझा|बताओ|बताइए|बात करें|बात करो|bolo|boliye)";
+        return Pattern.compile("(?<![\\p{L}\\p{M}])(?:"+englishAction+"(?:\\s+to me)?(?:\\s+in)?\\s+"+language
+                +"|"+language+"(?:\\s*(?:मध्ये|मधे|में|मे|mein|me|madhe))?\\s+"+localAction
+                +")(?![\\p{L}\\p{M}])",Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    }
+    private static LanguageRequest request(Pattern pattern,String language,String words,LanguageRequest previous) {
+        Matcher matcher=pattern.matcher(words);
+        while (matcher.find()) {
+            if (previous!=null && matcher.start()<previous.start()) continue;
+            if (words.substring(0,matcher.start()).matches("(?is).*(?:\\bdon't|\\bdont|\\bdo not|\\bnever|मत)\\s*$")
+                    || words.substring(matcher.end()).matches("(?is)^\\s*(?:नका|मत|नको)(?:\\b|[.!।]).*")) continue;
+            previous=new LanguageRequest(language,matcher.start(),matcher.end());
+        }
+        return previous;
+    }
+    private static LanguageRequest request(String words) {
+        if (words==null || words.isBlank()) return null;
+        LanguageRequest found=request(SPEAK_HI,"hi",words,null);
+        found=request(SPEAK_MR,"mr",words,found);
+        return request(SPEAK_EN,"en",words,found);
+    }
+    static boolean requestsLanguage(String words) { return request(words)!=null; }
+    static boolean languageOnly(String words) {
+        LanguageRequest found=request(words);
+        if (found==null) return false;
+        return words.substring(0,found.start()).matches("(?is)[\\s,.!?।]*(?:(?:please|can you|could you|आता|अब|कृपया)\\s+)*")
+                && words.substring(found.end()).matches("(?is)(?:\\s+(?:please|now|only|from now on|आता|अब|फक्त|जी))*[\\s,.!?।]*");
+    }
+    boolean heard(String words) {
+        if (words==null || words.trim().isEmpty()) return false;
+        LanguageRequest selected=request(words);
+        if (selected!=null) {
+            language=selected.language();
+            explicit=true;
+            return true;
+        }
+        if (explicit) return false;
+        String before=language;
         int hi=count(HINDI,words), mr=count(MARATHI,words);
         if (hi>mr) language="hi";
         else if (mr>hi) language="mr";
         else if (hi==0 && mr==0 && !DEVANAGARI.matcher(words).find() && count(ENGLISH_WORDS,words)>=3) language="en";
+        return !before.equals(language);
     }
 }

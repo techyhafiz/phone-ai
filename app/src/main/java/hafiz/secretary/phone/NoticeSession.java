@@ -114,7 +114,8 @@ final class NoticeSession {
         }
         return cleaned;
     }
-    static boolean correcting(String value) { return CORRECTION.matcher(value).find(); }
+    static boolean correcting(String value) { return CORRECTION.matcher(value).find() || SpokenEdit.from(value)!=null; }
+    boolean callerRequestedUndo() { return UNDO.matcher(words.trim()).matches(); }
     static boolean explicitIssue(String value) {
         if (value==null || questionOrRefusal(value) || correcting(value)
                 || asksForNewDraft(value) || shareLatest(value)) return false;
@@ -288,7 +289,8 @@ final class NoticeSession {
         if (undo && !UNDO.matcher(words.trim()).matches()) return "Undo requires a direct request to undo the last change.";
         boolean finishingAfterCorrection=explicitIssue(words) && checks.hasPendingChange();
         boolean nonEditUtterance=photoAt!=speechId && (!finishingAfterCorrection && explicitIssue(words)
-                || NON_EDIT.matcher(words.trim()).matches() || READ_OR_STATUS.matcher(words.trim()).matches());
+                || NON_EDIT.matcher(words.trim()).matches() || READ_OR_STATUS.matcher(words.trim()).matches()
+                || SigningGuide.languageOnly(words));
         if (!undo && (nonEditUtterance || asksForNewDraft(words) || UNDO.matcher(words.trim()).matches()) && pickedAt!=speechId)
             return "This utterance does not request an edit.";
         String next;
@@ -298,6 +300,10 @@ final class NoticeSession {
         } else {
             String old=args.optString("old"), replacement=args.optString("replacement");
             boolean replaceAll=args.optBoolean("all") || "true".equalsIgnoreCase(args.optString("all"));
+            SpokenEdit spoken=SpokenEdit.from(words);
+            SpokenEdit.Match literal=spoken==null ? null : spoken.in(draft);
+            if (literal!=null && literal.ambiguous())
+                return "That wording occurs more than once. Ask which occurrence to replace.";
             if (old.length()>24000 || replacement.length()>24000) return "The edit is too long. Use a shorter passage.";
             if (replaceAll && !words.matches("(?is).*(सगळ|सर्व|सार्वत्रिक|प्रत्येक|सभी|हर जगह|\\ball\\b|\\bevery\\b|everywhere).*")) {
                 String[] timeEdit=checks.exactTimeEdit(draft,words);
@@ -311,6 +317,9 @@ final class NoticeSession {
             } else if (old.isEmpty()) {
                 if (!rewrite) return "For an edit, copy the exact current passage. Rewrite only when requested.";
                 next=replacement;
+            } else if (replaceAll && literal!=null && spoken.all() && old.equals(literal.exactOld())
+                    && replacement.equals(spoken.replacement())) {
+                next=literal.updated();
             } else if (replaceAll && draft.contains(old)) {
                 next=draft.replace(old,replacement);
             } else if (draft.contains(old)) {
@@ -331,7 +340,9 @@ final class NoticeSession {
             if (next.length()>24000) return "The draft is too long. Use a separate notice.";
             if (next.isEmpty() || next.equals(draft)) return "Empty or unchanged draft.";
             if (next.contains("[?]")) return "Clarify unclear text first.";
-            if (previous.contains(next) && !checks.hasPendingChange())
+            if (literal!=null && !next.equals(literal.updated().trim().replaceAll("\\n{3,}","\\n\\n")))
+                return "Make only the replacement in the caller's latest words. Keep the rest of the draft.";
+            if (literal==null && previous.contains(next) && !checks.hasPendingChange())
                 return "That would restore an earlier draft. Wait for an explicit undo or a new correction.";
         }
         NoticeChecks updated;

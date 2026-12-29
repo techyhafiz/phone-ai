@@ -503,8 +503,32 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         handler.postDelayed(this::tick,400);
     }
     void status(String text) { currentStatus=text; status.setText(text); }
-    String snapshot() { return session.snapshot().toString(); }
+    String spokenLanguage() { return guide.languageName(); }
+    String snapshot() { return voiceContext(session.snapshot()).toString(); }
+    private JSONObject voiceContext(JSONObject context) {
+        try {
+            context.put("spoken_language",spokenLanguage());
+            context.put("spoken_language_requested",guide.explicit());
+        } catch (JSONException invalid) { throw new IllegalStateException(invalid); }
+        return context;
+    }
+    private JSONObject readContext() {
+        JSONObject result=session.read();
+        voiceContext(result.optJSONObject("context"));
+        return result;
+    }
     void play(byte[] pcm) {
+        if (!held && (saving || approving)) return;
+        if (englishRequested() && englishReply.state()!=EnglishReply.State.ACCEPTED) {
+            if (englishReply.state()==EnglishReply.State.WAITING) {
+                if (!englishReply.hasAudio()) handler.postDelayed(englishReplyDeadline,1800);
+                englishReply.buffer(pcm);
+            }
+            return;
+        }
+        playConfirmed(pcm);
+    }
+    private void playConfirmed(byte[] pcm) {
         if (!held && (saving || approving)) return;
         if (running && cutUntil>0) {
             long now=SystemClock.elapsedRealtime();
@@ -796,12 +820,52 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     }
     void assistantText(String delta) {
         if (delta.isEmpty()) return;
+        if (englishRequested()) {
+            var state=englishReply.heard(delta);
+            if (state==EnglishReply.State.REJECTED) {
+                requestEnglishReply();
+                return;
+            }
+            if (state==EnglishReply.State.ACCEPTED) releaseEnglishReply();
+        }
         long now=SystemClock.elapsedRealtime();
         boolean playing=audio!=null && (audio.speaking() || (audio.lastAudibleAt()>0 && now-audio.lastAudibleAt()<1800));
         if (!playing && now-lastAssistantTextAt>2800) assistantSpeech.setLength(0);
         lastAssistantTextAt=now;
         assistantSpeech.append(delta);
         if (assistantSpeech.length()>480) assistantSpeech.delete(0,assistantSpeech.length()-480);
+    }
+    private final EnglishReply englishReply=new EnglishReply();
+    private boolean englishRetrySent;
+    private final Runnable englishReplyDeadline=() -> {
+        if (!englishRequested()) return;
+        if (englishReply.finishShortReply()==EnglishReply.State.ACCEPTED) releaseEnglishReply();
+        else requestEnglishReply();
+    };
+    private final Runnable retryEnglishReply=() -> {
+        if (!englishRequested() || ended || live==null) return;
+        englishReply.reset();
+        live.cue("Answer the caller's request in English only. Give the answer itself, without announcing the language.");
+    };
+    private boolean englishRequested() { return !held && guide.explicit() && "en".equals(guide.language()); }
+    private void releaseEnglishReply() {
+        handler.removeCallbacks(englishReplyDeadline);
+        englishReply.drain(this::playConfirmed);
+        if ("Waiting for an English reply".equals(currentStatus)) status("Listening");
+    }
+    private void requestEnglishReply() {
+        handler.removeCallbacks(englishReplyDeadline);
+        if (englishRetrySent) return;
+        englishRetrySent=true;
+        if (audio!=null) audio.interrupt();
+        status("Waiting for an English reply");
+        handler.postDelayed(retryEnglishReply,450);
+    }
+    private void resetEnglishReply() {
+        handler.removeCallbacks(englishReplyDeadline);
+        handler.removeCallbacks(retryEnglishReply);
+        englishReply.reset();
+        englishRetrySent=false;
     }
     static String speechForComparison(String words) {
         return NoticeChecks.normal(words).replaceAll("[\\p{Punct}।]+"," ").replaceAll("\\s+"," ").trim();
@@ -811,6 +875,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 .replace('ं',' ').replaceAll("\\s+"," ").trim();
     }
     private boolean isAssistantEcho(String text,long now) {
+        if (SigningGuide.requestsLanguage(text)) return false;
         boolean recentlySpoken=(audio!=null && (audio.speaking() || (audio.lastAudibleAt()>0 && now-audio.lastAudibleAt()<2600)))
                 || (lastAssistantTextAt>0 && now-lastAssistantTextAt<2600);
         if (!recentlySpoken) return false;
@@ -842,7 +907,12 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         lastFinalSpeech=comparable;
         lastFinalSpeechAt=now;
         if (live!=null && canExpectVoiceReply()) live.noteUserSpeech();
-        guide.heard(text);
+        boolean languageChanged=guide.heard(text);
+        resetEnglishReply();
+        if (languageChanged && live!=null) {
+            cutOldSpeech();
+            live.cue("Use "+spokenLanguage()+" for the spoken reply. Continue the caller's request in that language.");
+        }
         if (currentStatus.startsWith("आता ‘लिहिलं’")) {
             actions.removeAllViews();
             status("Listening");
@@ -871,6 +941,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             if (pendingChoice!=null) picked("");
             if (pendingPhoto!=null) cancelPhoto("Caller stopped photo capture or reading.");
         }
+        if (applySpokenEdit()) return;
         if (session.revision!=previous) {
             if (reviewer!=null) reviewer.reset();
             if (session.correctionPending()) {
@@ -881,6 +952,31 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             } else scheduleReview();
         }
         driveVoiceWorkflow();
+    }
+    private boolean applySpokenEdit() {
+        if (!visible || saving || approving || shareId!=0 || pendingChoice!=null
+                || pendingPhoto!=null || session.waitingCamera || session.processing!=0) return false;
+        JSONObject args;
+        boolean undo=session.callerRequestedUndo();
+        if (undo) args=obj("ticket",session.read().optString("ticket"));
+        else {
+            SpokenEdit edit=SpokenEdit.from(session.words);
+            if (edit==null || session.draft.isEmpty()) return false;
+            SpokenEdit.Match match=edit.in(session.draft);
+            if (match==null || match.ambiguous()) return false;
+            args=obj("ticket",session.read().optString("ticket"),"old",match.exactOld(),
+                    "replacement",edit.replacement(),"all",edit.all());
+        }
+        boolean[] applied={false};
+        applyNoticeTool(undo?"undo":"write_notice",args,result -> {
+            if (!result.optBoolean("draft_updated")) return;
+            applied[0]=true;
+            cutOldSpeech();
+            status(guide.text(Cue.EDIT_APPLIED));
+            if (live!=null) live.cue("The app applied the caller's edit and displayed the updated draft. "
+                    +"Acknowledge it once. This edit is complete.");
+        });
+        return applied[0];
     }
     private void driveVoiceWorkflow() {
         if (live==null || !visible || held || ended || saving || approving || shareId!=0) return;
@@ -984,10 +1080,12 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         }
     }
     void transcriptionGap() {
+        resetEnglishReply();
         session.gap();
         if (shareId==0) cancelHandoff();
     }
     void connectionChanged() {
+        resetEnglishReply();
         interrupted();
         session.gap();
         if (shareId==0) cancelHandoff();
@@ -1023,7 +1121,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             return;
         }
         if (name.equals("read_context") && session.listening) {
-            handler.postDelayed(() -> { if (!ended) done.accept(session.read()); },550);
+            handler.postDelayed(() -> { if (!ended) done.accept(readContext()); },550);
             return;
         }
         if (saving || shareId!=0) {
@@ -1032,7 +1130,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                     :"The PDF exists. The app is opening the share screen. Wait quietly."));
             return;
         }
-        if (name.equals("read_context")) { done.accept(session.read()); return; }
+        if (name.equals("read_context")) { done.accept(readContext()); return; }
         // An unfinished word cannot trap the user on the pad. A new visual request wins,
         // while approval, signing and sharing still require their own explicit consent.
         if (wordEntry!=null && (name.equals("photo") || name.equals("show") || name.equals("choose"))) {
@@ -1222,7 +1320,6 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         String error=session.requestApproval(args);
         if (!error.isEmpty()) { done.accept(problem(error)); return; }
         cutOldSpeech();
-        guide.language(args.optString("language","mr"));
         askSignature(done);
     }
     private void askNewDraft() {
