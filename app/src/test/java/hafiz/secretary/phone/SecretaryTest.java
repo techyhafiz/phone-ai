@@ -94,6 +94,9 @@ public class SecretaryTest {
         SecretaryStore.defaultExporter=(layout,out) -> out.write(new byte[]{37,80,68,70});
         try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
             SecretaryActivity a=controller.get();
+            var startup=shadowOf(a).getNextStartedActivityForResult();
+            if (startup!=null) assertEquals("android.content.pm.action.REQUEST_PERMISSIONS",startup.intent.getAction());
+            assertNull(shadowOf(a).getNextStartedActivityForResult());
             a.transcript("सेव्ह करा");
             String[] ticket={""};
             a.tool("read_context",obj(),r -> ticket[0]=r.optString("ticket"));
@@ -608,6 +611,9 @@ public class SecretaryTest {
         SecretaryStore.defaultExporter=(layout,out) -> out.write(new byte[]{37,80,68,70});
         try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
             SecretaryActivity a=controller.get();
+            var startup=shadowOf(a).getNextStartedActivityForResult();
+            if (startup!=null) assertEquals("android.content.pm.action.REQUEST_PERMISSIONS",startup.intent.getAction());
+            assertNull(shadowOf(a).getNextStartedActivityForResult());
             var link=new LiveLink(a,"fixture");
             org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
             try {
