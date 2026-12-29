@@ -26,7 +26,7 @@ final class NoticeChecks {
     private static final Pattern ASK=Pattern.compile("\\?|दाखव|दिखाओ|किती|कधी|कब|कौन|क्या|\\b(?:show|when|what|which|read|history)\\b");
     private static final Pattern EDIT=Pattern.compile("करा|कर दीजिए|कर दो|ठेवा|बदला|ऐवजी|की जगह|\\b(?:make|change|replace|instead|correct|move|shift|update)\\b");
     private static final Pattern BARE_TIME=Pattern.compile("^(?:(?:make it|it is|at)\\s+)?"+HOUR+"(?:\\s+(?:करा|ठेवा|कर दीजिए|कर दो|please))?[.!।]?$");
-    private static final Pattern OR=Pattern.compile("\\s+(?:की|किंवा|या|or)\\s+");
+    private static final Pattern OR=Pattern.compile("\\s+(?:की(?!\\s+जगह(?![\\p{L}\\p{M}]))|किंवा|या|or)\\s+");
     private static final Pattern TARGETED=Pattern.compile("पहिल[ीाे]|दुसर[ीाे]|तिसर[ीाे]|चौथ[ीाे]|ओळ|लाइन|पंक्ति|फक्त\\s+इथ|सिर्फ\\s+यहाँ|\\b(first|second|third|line|paragraph|only\\s+(?:the|in|that))\\b");
     static boolean proposesEdit(String text) { return EDIT.matcher(normal(text)).find(); }
     // Narrow fallback for the case where Duplex continues reading the old time.

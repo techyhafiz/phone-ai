@@ -1814,6 +1814,17 @@ public class SecretaryTest {
         assertEquals(java.util.List.of("1500"),NoticeChecks.facts("Rs. 1,500").get("amount"));
     }
 
+    @Test public void hindiTimeReplacementDoesNotOfferTheOldTimeAsAnAlternative() {
+        String draft="बैठक 4:00 PM · Lotus Hall";
+        NoticeChecks checks=new NoticeChecks();
+        assertTrue(checks.listen("नहीं, 4:00 PM की जगह 6:30 PM लिखिए।",draft,true));
+        assertNull(checks.alternatives);
+        assertEquals("",checks.check(draft.replace("4:00 PM","6:30 PM"),false,draft));
+
+        assertTrue(checks.listen("वेळ 5:00 PM की 6:30 PM करा",draft,true));
+        assertArrayEquals(new String[]{"5:00 PM","6:30 PM"},checks.alternatives);
+    }
+
     @Test public void hindiReplacementKeepsTheVenueFreeOfTheCommandWords() {
         String initial="बैठक 4:00 PM · Cedar Hall";
         String confirmed="बैठक 4:00 PM · Lotus Hall";
