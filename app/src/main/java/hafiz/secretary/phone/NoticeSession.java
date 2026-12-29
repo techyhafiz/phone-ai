@@ -13,14 +13,15 @@ final class NoticeSession {
     private final Context context;
     private final Deque<String> previous = new ArrayDeque<>();
     private final Deque<String> speech = new ArrayDeque<>();
-    private final Set<Integer> retrieved = new HashSet<>();
+    private int retrievedNumber, retrievedAt=-1;
     String draft, words="", choice="", photo="", reference="";
     long processing;
-    boolean listening, waitingChoice, waitingCamera, share, verifying;
+    boolean listening, waitingChoice, waitingCamera, share;
     private int approvedAt=-1, speechId, editedAt=-1, pickedAt=-1, photoAt=-1;
     private int reviewAt=-1;
     private int offlineReviewRevision=-1, offlineReviewAfter=-1;
     private int reviewedByVoice=-1;
+    private long editPermit, consumedEditPermit=-1;
     private static final Pattern REVIEWED=Pattern.compile(
             "^(?:(?:हो|होय|हा|हाँ|हां|yes|ok(?:ay)?|ठीक आहे|ठीक है)[ ,.!।]+)?(?:(?:मी )?(?:मसुदा )?(?:तपासल[ाे]|बरोबर आहे)|(?:मैंने )?(?:मसौदा )?(?:देख लिया|सही है)|(?:i (?:have )?)?(?:checked|reviewed) (?:the draft|it))",
             Pattern.CASE_INSENSITIVE);
@@ -53,8 +54,8 @@ final class NoticeSession {
             +"(?:(?:ही\\s+नोटीस|ही\\s+सूचना|ही|ती|नोटीस|सूचना|पीडीएफ|pdf|इसे|ये\\s+नोटिस|इस\\s+नोटिस\\s+को|नोटिस|the\\s+notice|this\\s+notice|the\\s+pdf|notice|it)\\s+)?"
             +"(?:(?:फक्त\\s+)?(?:सेव्ह|सेव|जतन)\\s*(?:करा|कर|करून|करो|कर\\s+दो|कर\\s+दीजिए)(?:\\s+(?:आणि|और))?\\s*"
             +"|(?:सही|स्वाक्षरी|हस्ताक्षर|साइन)\\s*(?:करून|लावून|लाव|लावा|करा|करके|लगाकर)\\s*(?:आणि|और)?\\s*"
-            +"|(?:please\\s+)?(?:save|sign)(?:\\s+(?:it|the\\s+notice|the\\s+pdf|this))?(?:\\s+and)?\\s*)?"
-            +"(?:(?:फक्त\\s+)?(?:सेव्ह|सेव|जतन)\\s*(?:करा|कर|करो|कर\\s+दो|कर\\s+दीजिए)|save(?:\\s+(?:it|the\\s+notice|the\\s+pdf|this))?"
+            +"|(?:please\\s+)?(?:save|sign)(?:\\s+(?:it|the\\s+notice|the\\s+pdf|this(?:\\s+notice)?))?(?:\\s+and)?\\s*)?"
+            +"(?:(?:फक्त\\s+)?(?:सेव्ह|सेव|जतन)\\s*(?:करा|कर|करो|कर\\s+दो|कर\\s+दीजिए)|save(?:\\s+(?:it|the\\s+notice|the\\s+pdf|this(?:\\s+notice)?))?"
             +"|(?:(?:व्हॉट्स\\s*[ॲअएऐ]?प|वॉट्स\\s*[ॲअएऐ]?प|व्हाट्स\\s*[ऐएअ]?प|वाट्स\\s*[ऐएअ]?प|whats?\\s*'?s?\\s*app)\\s*(?:वर|पर|पे|में)\\s*)?"
             +"(?:पाठवा|पाठव|पाठवून\\s*(?:द्या|दे|टाका|टाक)|सेंड\\s*करा|शेअर\\s*करा|शेयर\\s*कर(?:ो|\\s*दो|\\s*दीजिए)|भेज(?:ो|\\s*दो|\\s*दीजिए)"
             +"|(?:send|share)(?:\\s+(?:it|the\\s+notice|the\\s+pdf|this))?(?:\\s+(?:on|via|to)\\s+whats?\\s*'?s?\\s*app)?))"
@@ -72,6 +73,14 @@ final class NoticeSession {
     private String ticket="";
     private static final Pattern STOP = Pattern.compile("थांब|रुक|बदल|ठहर|रद्द|मत भेज|पाठवू न|cancel|stop|wait|don't|don’t|do not|change|hold on",Pattern.CASE_INSENSITIVE);
     private static final Pattern SEND = Pattern.compile("पाठव|शेअर|शेयर|वॉट्स|व्हॉट्स|वाट्स|व्हाट्स|भेज|सेंड|\\b(resend|send|share|whatsapp|whats\\s*app|what'?s\\s*app)\\b",Pattern.CASE_INSENSITIVE);
+    private static final Pattern SEND_COMMAND = Pattern.compile(
+            "पाठवा|पाठव(?=\\s|[.!।]|$)|पाठवून\\s*(?:द्या|दे|टाका|टाक)|शेअर\\s*करा|शेयर\\s*कर(?:ो|\\s*दो|\\s*दीजिए)|भेज(?:ो|\\s*दो|\\s*दीजिए)|सेंड\\s*करा"
+                    +"|\\b(?:resend|send|share)\\b",Pattern.CASE_INSENSITIVE);
+    private static final Pattern LATEST_DOCUMENT=Pattern.compile(
+            "(?:शेवटची\\s+(?:नोटीस|सूचना)|मागची\\s+(?:नोटीस|सूचना)|पिछल[ाी]\\s+(?:नोटिस|सूचना)|"
+                    +"आखिरी\\s+(?:नोटिस|सूचना)|(?:last|latest|previous)\\s+(?:notice|pdf))",Pattern.CASE_INSENSITIVE);
+    private static final Pattern DIGITAL_SERIAL=Pattern.compile(
+            "(?i)(?<![\\p{L}\\p{N}])(?:digital|डिजिटल)\\s*[/ -]?\\s*([1-9][0-9]{0,7})(?![\\p{L}\\p{N}])");
     private static final Pattern FINAL = Pattern.compile("झालं|झालंय|झाले|मंजूर|सेव्ह|सेव\\s*(?:कर|किया)|जतन\\s*कर|जमा करा|फायनल|फाइनल|हो गया|\\b(done|save|approve|finali[sz]e)\\b",Pattern.CASE_INSENSITIVE);
     private static final Pattern QUESTION_OR_REFUSAL = Pattern.compile(
             "\\?|नको|नका|नाही|नहीं|नही|मत\\b|don't|don’t|\\b(dont|never|no|not|without|did you|have you|is it|are you)\\b"
@@ -86,7 +95,7 @@ final class NoticeSession {
                 && speech.matches("(?is).*(बनवा|करा|सुरू|तयार|बनाओ|लिहा|लिखो|चालू|\\b(?:start|make|write|draft|create|begin)\\b).*");
     }
     private static final Pattern NO = Pattern.compile("नको|नाही|नकोय|बिना|शिवाय|नहीं|नही|मत|without|no|don't|do not",Pattern.CASE_INSENSITIVE);
-    private static final Pattern YES = Pattern.compile("हो|होय|हा|हं|हां|हाँ|जी|करा|करो|लावा|लाव|लावून|लगाओ|लगा\\s*दो|लगा\\s*दीजिए|कर\\s*दो|कर\\s*दीजिए|ओके|ठीक\\s*आहे|ठीक\\s*है|बरोबर|चालेल|फिंगरप्रिंट|\\b(yes|yeah|yep|sure|ok|okay|sign|please\\s+sign|fingerprint|verify|go\\s+ahead|do\\s+it|with\\s+signature)\\b",Pattern.CASE_INSENSITIVE);
+    private static final Pattern YES = Pattern.compile("हो|होय|हा|हं|हां|हाँ|जी|करा|करो|लावा|लाव|लावून|लगाओ|लगा\\s*दो|लगा\\s*दीजिए|कर\\s*दो|कर\\s*दीजिए|ओके|ठीक\\s*आहे|ठीक\\s*है|बरोबर|चालेल|\\b(yes|yeah|yep|sure|ok|okay|sign|please\\s+sign|go\\s+ahead|do\\s+it|with\\s+signature)\\b",Pattern.CASE_INSENSITIVE);
 
     NoticeSession(Context c) {
         context=c;
@@ -94,9 +103,6 @@ final class NoticeSession {
         reference=SecretaryStore.draftReference(c);
         checks=NoticeChecks.restore(SecretaryStore.draftChecks(c));
     }
-    private static final Pattern DRAFTING_REQUEST=Pattern.compile(
-            "बनवा|बनाओ|लिहा|लिखो|तयार\\s*कर|नवीन|दुसरी|नई|नया|विषय|\\b(new|another|draft|create|write|edit|add|remove|delete|subject|agenda|topic)\\b",
-            Pattern.CASE_INSENSITIVE);
     private static String stripNoChangesLead(String value) {
         if (value==null) return "";
         String cleaned=WITHOUT_SIGNATURE.matcher(value.trim()).replaceAll(" ").trim();
@@ -116,7 +122,7 @@ final class NoticeSession {
         if (STOP.matcher(effective).find()) return false;
         String trimmed=effective.trim();
         if (trimmed.isEmpty() || UNDO.matcher(trimmed).matches()) return false;
-        if (trimmed.matches("(?i)(?:झालं|झाले|झालंय|done|हो गया)[.!।]*")) return true;
+        if (trimmed.matches("(?i)(?:झालं|झाले|झालंय|done|हो गया|फायनल करा|फाइनल करो|मंजूर करा|approve|finalize)[.!।]*")) return true;
         String stripped=trimmed;
         for (int i=0;i<2;i++) {
             var lead=ISSUE_LEAD.matcher(stripped);
@@ -125,14 +131,24 @@ final class NoticeSession {
             if (rest.isEmpty()) break;
             stripped=rest;
         }
-        if (DIRECT_ISSUE.matcher(stripped).matches()) return true;
-        String[] tokens=stripped.split("\\s+");
-        return tokens.length<=10 && !DETAILS.matcher(stripped).find()
-                && !DRAFTING_REQUEST.matcher(stripped).find()
-                && (sendRequest(stripped) || FINAL.matcher(stripped).find());
+        return DIRECT_ISSUE.matcher(stripped).matches();
     }
     static boolean shareLatest(String text) {
-        return sendRequest(text) && text.matches("(?is).*(?:शेवटची नोटीस|मागची नोटीस|मागची सूचना|पिछला नोटिस|आखिरी नोटिस|(?:last|latest|previous) (?:notice|pdf)).*");
+        if (!sendRequest(text)) return false;
+        String effective=stripNoChangesLead(text);
+        var document=LATEST_DOCUMENT.matcher(effective);
+        if (!document.find()) return false;
+        return directDelivery(effective.substring(0,document.start())+effective.substring(document.end()));
+    }
+    private static boolean directDelivery(String phrase) {
+        String command=phrase.trim().replaceAll("\\s+"," ").replaceFirst("(?i)\\bthe(?:\\s+(?=on\\b|via\\b|to\\b)|$)","").trim();
+        command=command.replaceFirst("(?i)\\b(send|resend)\\s+me\\b","$1")
+                .replaceFirst("^(?:पुन्हा|फिर से)\\s+","");
+        return sendRequest(command) && (DIRECT_ISSUE.matcher(command).matches() || command.matches("(?i)^(?:please\\s+)?resend[.!।]*$"));
+    }
+    static boolean saveOnlyRequest(String text) {
+        return text!=null && !sendRequest(text) && FINAL.matcher(text).find()
+                && text.matches("(?is).*(फक्त|केवळ|सिर्फ|केवल|\\b(?:just|only)\\b).*");
     }
     int speechNumber() { return speechId; }
     private void checkpoint() {
@@ -145,13 +161,21 @@ final class NoticeSession {
         words="";
         reviewAt=-1;
         offlineReviewRevision=reviewedByVoice=-1;
-        retrieved.clear();
+        retrievedNumber=0;
+        retrievedAt=-1;
         listening=true;
+        // A reconnect drops authorization, including a previously completed photo or choice.
+        consumedEditPermit=editPermit;
     }
     void interim() { listening=true; invalidate(); }
     void clearListening() { listening=false; }
     void ignoreTranscript() { listening=false; }
-    void photoRead(String text) { photo=text; photoAt=speechId; invalidate(); }
+    void photoRead(String text) {
+        photo=text;
+        photoAt=speechId;
+        if (!text.isEmpty()) editPermit++;
+        invalidate();
+    }
     boolean heard(String value) {
         return heard(value,false);
     }
@@ -159,6 +183,7 @@ final class NoticeSession {
     private boolean heard(String value,boolean selection) {
         words=value;
         speechId++;
+        editPermit++;
         invalidate();
         listening=false;
         speech.add(value);
@@ -175,6 +200,7 @@ final class NoticeSession {
     }
     void picked(String option) {
         waitingChoice=false; choice=option; pickedAt=speechId; reviewAt=-1; revoke();
+        if (!option.isEmpty()) editPermit++;
         if (checks.alternatives!=null) { checks.select(option,draft); checkpoint(); }
     }
     void approve(boolean whatsapp) { approvedAt=speechId; share=whatsapp; invalidate(); }
@@ -204,12 +230,12 @@ final class NoticeSession {
         }
     }
     void revoke() { approvedAt=-1; invalidate(); }
-    void verification(boolean active) {
-        verifying=active;
+    void consumeApproval() {
         revoke();
+        consumedEditPermit=editPermit;
         editedAt=speechId;
     }
-    static boolean cancelsVerification(String words) {
+    static boolean cancelsExport(String words) {
         return STOP.matcher(words).find() || words.matches("(?is).*(नको|रद्द|मत करो|मत लग|बंद कर|सही करू नका|सही लावू नका|\\b(no|abort|edit|discard)\\b).*")
                 || words.trim().matches("(नहीं|नाही|नका|ना)[.!।]*");
     }
@@ -232,13 +258,13 @@ final class NoticeSession {
                 "required_values",checks.json().optJSONObject("pending"),"confirmed_values",checks.json().optJSONObject("confirmed"),
                 "correction_instruction",checks.instruction,"review_issue",checks.issue,
                 "signature_available",SecretaryStore.ink(context).isFile() && !SecretaryStore.legacyInk(context).exists(),
-                "waiting_for_signature_answer",approved(),"phone_verification_pending",verifying,"photo_state",photoStatus(),
+                "waiting_for_signature_answer",approved(),"photo_state",photoStatus(),
                 "photo_text",photo,"reference_number",reference,"pending_speech",listening,"latest_saved_number",SecretaryStore.last(context));
     }
     JSONObject read() {
-        if (verifying) return obj("ticket","","context",snapshot(),
-                "instruction","Phone verification is pending. Guide the caller to the fingerprint or phone lock prompt. Never ask for or repeat a code. Nothing has been signed yet.");
-        if (!listening && !words.isEmpty() && ticket.isEmpty()) ticket=UUID.randomUUID().toString();
+        boolean visualInput=editPermit!=consumedEditPermit
+                && (photoAt==speechId && !photo.isEmpty() || pickedAt==speechId && !choice.isEmpty());
+        if (!listening && (!words.isEmpty() || visualInput) && ticket.isEmpty()) ticket=UUID.randomUUID().toString();
         String instruction;
         if (ticket.isEmpty()) instruction="No finalized words available. Wait or ask the caller to repeat.";
         else if (approved()) instruction=speechId>approvedAt && signatureAnswer(words)!=null
@@ -247,27 +273,21 @@ final class NoticeSession {
         else instruction="Check details against the caller's speech.";
         return obj("ticket",ticket,"context",snapshot(),"instruction",instruction);
     }
-    boolean editedCurrentUtterance() { return speechId>0 && speechId<=editedAt; }
     String check(JSONObject args) {
-        if (verifying) return "Wait for phone verification.";
         if (listening || ticket.isEmpty() || !ticket.equals(args.optString("ticket")))
             return "Read current finalized transcript again before acting.";
         if (waitingChoice || waitingCamera || processing!=0) return "Wait for the outstanding choice or photo.";
         return "";
     }
-    String change(JSONObject args, boolean undo) { return change(args,undo,false); }
-    String change(JSONObject args, boolean undo, boolean allowDirectVoice) {
-        if (verifying) return "Wait for phone verification.";
-        if (waitingChoice || waitingCamera || processing!=0) return "Wait for the outstanding choice or photo.";
-        if (!allowDirectVoice) {
-            String error=check(args);
-            if (!error.isEmpty()) return error;
-        }
+    String change(JSONObject args, boolean undo) {
+        String error=check(args);
+        if (!error.isEmpty()) return error;
         if (approved()) return "The current draft was approved. Wait for a new correction before editing.";
-        if (!allowDirectVoice && speechId<=editedAt && pickedAt!=speechId) return "Already edited for this utterance. Wait for the caller's next instruction.";
+        if (editPermit==consumedEditPermit || (speechId<=editedAt && pickedAt!=speechId && photoAt!=speechId))
+            return "Already edited for this instruction. Wait for the caller's next request.";
         if (undo && !UNDO.matcher(words.trim()).matches()) return "Undo requires a direct request to undo the last change.";
         boolean finishingAfterCorrection=explicitIssue(words) && checks.hasPendingChange();
-        boolean nonEditUtterance=!allowDirectVoice && !draft.isEmpty() && photoAt!=speechId && (!finishingAfterCorrection && explicitIssue(words)
+        boolean nonEditUtterance=photoAt!=speechId && (!finishingAfterCorrection && explicitIssue(words)
                 || NON_EDIT.matcher(words.trim()).matches() || READ_OR_STATUS.matcher(words.trim()).matches());
         if (!undo && (nonEditUtterance || asksForNewDraft(words) || UNDO.matcher(words.trim()).matches()) && pickedAt!=speechId)
             return "This utterance does not request an edit.";
@@ -278,15 +298,24 @@ final class NoticeSession {
         } else {
             String old=args.optString("old"), replacement=args.optString("replacement");
             boolean replaceAll=args.optBoolean("all") || "true".equalsIgnoreCase(args.optString("all"));
+            if (old.length()>24000 || replacement.length()>24000) return "The edit is too long. Use a shorter passage.";
+            if (replaceAll && !words.matches("(?is).*(सगळ|सर्व|सार्वत्रिक|प्रत्येक|सभी|हर जगह|\\ball\\b|\\bevery\\b|everywhere).*")) {
+                String[] timeEdit=checks.exactTimeEdit(draft,words);
+                if (timeEdit==null || timeEdit.length<3 || !timeEdit[0].equals(old) || !timeEdit[1].equals(replacement))
+                    return "Use an exact passage or confirm which occurrences should change.";
+            }
+            boolean rewrite=words.matches("(?is).*(rewrite|पूर्ण बदल|नव्याने लिहा|पुन्हा लिहा|फिर से लिखो).*");
             if (draft.isEmpty()) {
                 if (!old.isEmpty()) return "Read the current draft.";
                 next=replacement;
             } else if (old.isEmpty()) {
-                // Allow replacing the full draft when the model supplies the complete updated notice text.
+                if (!rewrite) return "For an edit, copy the exact current passage. Rewrite only when requested.";
                 next=replacement;
             } else if (replaceAll && draft.contains(old)) {
                 next=draft.replace(old,replacement);
             } else if (draft.contains(old)) {
+                if (old.equals(draft) && old.contains("\n") && !rewrite)
+                    return "Edit the relevant passage. A complete rewrite requires a direct request.";
                 if (draft.indexOf(old)!=draft.lastIndexOf(old))
                     return "Provide one unique exact old passage including enough surrounding text, or pass all='true' to replace every occurrence.";
                 int start=draft.indexOf(old);
@@ -295,10 +324,11 @@ final class NoticeSession {
                 // Fallback for minor whitespace/newline drift between model memory and draft.
                 String fuzzy=replaceIgnoringWhitespace(draft,old,replacement,replaceAll);
                 if (fuzzy==null)
-                    return "Old passage did not match current_draft. Pass old='' with the complete updated draft, or copy the exact passage from current_draft.";
+                    return "Old passage did not match. Copy the exact passage from the current draft.";
                 next=fuzzy;
             }
             next=next.trim().replaceAll("\n{3,}","\n\n");
+            if (next.length()>24000) return "The draft is too long. Use a separate notice.";
             if (next.isEmpty() || next.equals(draft)) return "Empty or unchanged draft.";
             if (next.contains("[?]")) return "Clarify unclear text first.";
             if (previous.contains(next) && !checks.hasPendingChange())
@@ -326,6 +356,7 @@ final class NoticeSession {
             if (previous.size()>30) { previous.removeFirst(); priorChecks.removeFirst(); }
         }
         revoke();
+        consumedEditPermit=editPermit;
         editedAt=speechId;
         draft=next;
         checks=updated;
@@ -391,10 +422,10 @@ final class NoticeSession {
     static boolean sendRequest(String words) {
         if (words==null) return false;
         String effective=stripNoChangesLead(words);
-        return SEND.matcher(effective).find() && !STOP.matcher(effective).find() && !questionOrRefusal(words);
+        return SEND_COMMAND.matcher(effective).find() && !STOP.matcher(effective).find() && !questionOrRefusal(words);
     }
     static boolean signatureSendRequest(String words) {
-        return words!=null && signatureAnswer(words)!=null && SEND.matcher(words).find();
+        return words!=null && signatureAnswer(words)!=null && SEND_COMMAND.matcher(words).find();
     }
     static Boolean signatureAnswer(String words) {
         if (words==null || words.contains("?")) return null;
@@ -406,8 +437,8 @@ final class NoticeSession {
                 +"(?: (?:फक्त |बस |just )?(?:सेव्ह करा|सेव्ह कर|सेव करा|सेव करो|सेव कर दो|सेव कर दीजिए|पाठवा|पाठव|पाठवून द्या|पाठवून दे|व्हॉट्स ?[ॲअएऐ]?प ?वर पाठवा|व्हाट्स ?[ऐएअ]?प पर भेज दो|भेज दो|भेजो|भेज दीजिए|save(?: it)?|send(?: it)?(?: on whatsapp)?))?"
                 +"|(?:save|send|share)(?: it)? without (?:a )?sign(?:ature)?(?: on whatsapp)?")) return false;
         if (STOP.matcher(w).find() || NO.matcher(w).find()) return null;
-        if (w.matches("(?:हो|होय|हा|हं|हां|हाँ|जी|ओके|ठीक आहे|ठीक है|बरोबर(?: आहे)?|चालेल|yes|yeah|yep|sure|ok|okay|go ahead|do it|with signature|use fingerprint|fingerprint|verify)"
-                +"(?: (?:ना|please|साहेब|जी|करा|कर|करो|लाव|लावा|लावून द्या|लावून टाका|लगा दो|लगाओ|लगा दीजिए|कर दो|कर दीजिए|करून टाका|पाठवा|पाठवून द्या|पाठवून दे|व्हॉट्स ?[ॲअएऐ]?प ?वर पाठवा|सेव्ह करा|भेज दो|भेज दीजिए|save it|send it|do it|go ahead|sign|sign it|with signature|use fingerprint))?")) return true;
+        if (w.matches("(?:हो|होय|हा|हं|हां|हाँ|जी|ओके|ठीक आहे|ठीक है|बरोबर(?: आहे)?|चालेल|yes|yeah|yep|sure|ok|okay|go ahead|do it|with signature)"
+                +"(?: (?:ना|please|साहेब|जी|करा|कर|करो|लाव|लावा|लावून द्या|लावून टाका|लगा दो|लगाओ|लगा दीजिए|कर दो|कर दीजिए|करून टाका|पाठवा|पाठवून द्या|पाठवून दे|व्हॉट्स ?[ॲअएऐ]?प ?वर पाठवा|सेव्ह करा|भेज दो|भेज दीजिए|save it|send it|do it|go ahead|sign|sign it|with signature))?")) return true;
         if (w.matches("(?:(?:हो|होय|हा|हां|हाँ|जी|ओके|ठीक आहे|ठीक है|yes|ok|okay|please|put|add)\\s+)?"
                 +"(?:(?:माझी|मेरी|मेरा|my)\\s+)?"
                 +"(?:(?:सही|स्वाक्षरी|हस्ताक्षर|साइन|sign|signature)\\s+)?"
@@ -425,8 +456,10 @@ final class NoticeSession {
         if (needsReview() || (reviewAt>=0 && speechId<=reviewAt))
             return "Use review_details and read back the exact critical details. Wait for fresh approval of this version.";
         String effective=stripNoChangesLead(words);
+        var reviewed=REVIEWED.matcher(words.trim());
+        boolean reviewedCommand=reviewed.find() && explicitIssue(words.trim().substring(reviewed.end()).replaceFirst("^[ ,.!।]+",""));
         if (draft.isEmpty() || speechId<=Math.max(editedAt,pickedAt) || STOP.matcher(effective).find() || questionOrRefusal(words)
-                || (!sendRequest(words) && !FINAL.matcher(effective).find()))
+                || (!explicitIssue(words) && !reviewedCommand))
             return "Ask for explicit approval of this version. Say final, done, save or send.";
         return "";
     }
@@ -451,9 +484,13 @@ final class NoticeSession {
     private static final Pattern CLEAR_REFERENCE=Pattern.compile(
             "काढा|काढून|हटा|हटाओ|हटा दो|नको|नाही|नहीं|\\b(remove|clear|delete|omit|none|no)\\b",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern SET_REFERENCE=Pattern.compile(
+            "लिहा|लावा|टाका|ठेवा|करा|द्या|लिखो|लगाओ|रखो|कर दो|\\b(set|add|use|put|change|make|write)\\b",
+            Pattern.CASE_INSENSITIVE);
     static boolean explicitReferenceRequest(String words) {
         if (words==null || words.trim().isEmpty() || !REFERENCE_WORDS.matcher(words).find()) return false;
-        return CLEAR_REFERENCE.matcher(words).find() || !questionOrRefusal(words);
+        if (words.contains("?") || words.matches("(?i).*(काय|किती|क्या|\\b(what|which|is it|was it)\\b).*$")) return false;
+        return CLEAR_REFERENCE.matcher(words).find() || SET_REFERENCE.matcher(words).find() && !questionOrRefusal(words);
     }
     String setReference(JSONObject args) {
         String error=check(args);
@@ -468,6 +505,10 @@ final class NoticeSession {
             return "Reference number must be a single short line (up to 60 characters).";
         if (clean.matches("(?i)^digital\\s*/?\\s*\\d+$") && !words.matches("(?is).*(digital|डिजिटल).*"))
             return "Do not add Digital/N by default. Only set the exact reference value requested by the caller.";
+        if (clean.isEmpty() && !CLEAR_REFERENCE.matcher(words).find()) return "The caller did not ask to clear the reference.";
+        if (!clean.isEmpty() && !Pattern.compile("(?<![\\p{L}\\p{N}])"+Pattern.quote(NoticeChecks.normal(clean))
+                        +"(?![\\p{L}\\p{N}])").matcher(NoticeChecks.normal(words)).find())
+            return "The exact reference value is not clear in the caller's speech. Ask them to repeat it.";
         if (!SecretaryStore.draftReference(context,clean))
             return "Could not save reference number.";
         reference=clean;
@@ -477,6 +518,7 @@ final class NoticeSession {
     }
     void saved() {
         revoke();
+        consumedEditPermit=editPermit;
         offlineReviewRevision=reviewedByVoice=-1;
         previous.clear();
         checks=new NoticeChecks();
@@ -489,6 +531,8 @@ final class NoticeSession {
     }
     JSONObject history(String query) {
         String q=query.trim().toLowerCase(Locale.ROOT);
+        var serial=DIGITAL_SERIAL.matcher(NoticeChecks.normal(q));
+        if (serial.matches()) q="digital/"+serial.group(1);
         int last=SecretaryStore.last(context);
         if (q.equals("latest") && last>0) q="digital/"+last;
         if (q.matches("digital/\\d{1,8}")) {
@@ -496,8 +540,12 @@ final class NoticeSession {
             if (SecretaryStore.exists(context,n)) {
                 JSONObject record=SecretaryStore.record(context,n);
                 if (!record.has("text")) return obj("error","Protected notice unavailable");
-                retrieved.add(n);
-                return obj("number",n,"date",record.optString("date"),"signed",record.optBoolean("signed"),"text",record.optString("text"));
+                if (retrievedNumber!=n || retrievedAt<speechId-1) {
+                    retrievedNumber=n;
+                    retrievedAt=speechId;
+                }
+                return obj("number",n,"date",record.optString("date"),"signed",record.optBoolean("signed"),
+                        "text",record.optString("text"),"reference",record.optString("reference"));
             }
         }
         JSONArray found=new JSONArray();
@@ -505,13 +553,23 @@ final class NoticeSession {
             if (found.length()>=20) break;
             JSONObject record=SecretaryStore.record(context,n);
             if (!record.has("text")) continue;
-            String body=record.optString("text"),date=record.optString("date");
-            if (q.isEmpty() || body.toLowerCase(Locale.ROOT).contains(q) || date.contains(q))
-                found.put(obj("number",n,"date",date,"signed",record.optBoolean("signed"),"excerpt",body.substring(0,Math.min(140,body.length()))));
+            String body=record.optString("text"),date=record.optString("date"),ref=record.optString("reference");
+            if (q.isEmpty() || body.toLowerCase(Locale.ROOT).contains(q) || date.contains(q)
+                    || !ref.isEmpty() && NoticeChecks.normal(ref).contains(NoticeChecks.normal(q)))
+                found.put(obj("number",n,"date",date,"signed",record.optBoolean("signed"),"reference",ref,
+                        "excerpt",body.substring(0,Math.min(140,body.length()))));
         }
         return obj("matches",found,"instruction","Read the chosen Digital/N for the full document.");
     }
     boolean canResend(int n) {
-        return speechId>pickedAt && retrieved.contains(n) && sendRequest(words) && !words.contains("?") && SecretaryStore.pdf(context,n).isFile();
+        if (speechId<=pickedAt || n!=retrievedNumber || !sendRequest(words) || !SecretaryStore.pdf(context,n).isFile()) return false;
+        if (shareLatest(words)) return n==SecretaryStore.last(context);
+        String command=NoticeChecks.normal(stripNoChangesLead(words));
+        var serial=DIGITAL_SERIAL.matcher(command);
+        if (serial.find()) return Integer.parseInt(serial.group(1))==n
+                && directDelivery(command.substring(0,serial.start())+command.substring(serial.end()));
+        boolean selectingSaved=command.matches("(?is).*(ती जुनी (?:नोटीस|सूचना)|वह पुरानी (?:नोटिस|सूचना)|that (?:saved|old) (?:notice|pdf)).*");
+        if (selectingSaved) command=command.replaceFirst("(?i)ती जुनी (?:नोटीस|सूचना)|वह पुरानी (?:नोटिस|सूचना)|that (?:saved|old) (?:notice|pdf)","");
+        return speechId==retrievedAt+1 && (draft.isEmpty() || selectingSaved) && directDelivery(command);
     }
 }

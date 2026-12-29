@@ -57,6 +57,7 @@ public final class MainActivity extends Page {
     private final TextView[] navLabels = new TextView[TABS.length];
     private ManageView manage;
     private int tab = RECENTS, generation;
+    private android.os.CancellationSignal quickDirectory, fullDirectory;
     int filter;
     private boolean resumed, picking;
     private String query = "", pendingNumber;
@@ -409,11 +410,7 @@ public final class MainActivity extends Page {
         updateAction = center("Install", 13, WHITE, true);
         updateAction.setBackground(shape(BLUE, 14));
         pad(updateAction, 14, 8);
-        updateAction.setOnClickListener(v -> {
-            AppUpdater.Release r = AppUpdater.readyRelease();
-            java.io.File apk = AppUpdater.readyApk();
-            if (r != null && apk != null) AppUpdater.install(this, apk, r);
-        });
+        updateAction.setOnClickListener(v -> AppUpdater.install(this,AppUpdater.readyUpdate()));
         updateBanner.addView(updateAction, margin(WRAP, WRAP, 6, 0));
         root.addView(updateBanner, margin(FILL, WRAP, 12, 4));
     }
@@ -421,6 +418,7 @@ public final class MainActivity extends Page {
     void checkForUpdates() {
         AppUpdater.manualCheck(this, this::onUpdateState);
     }
+    boolean canShowUpdate() { return resumed && !isFinishing() && !isDestroyed(); }
 
     private void onUpdateState(AppUpdater.State state, AppUpdater.Release release, java.io.File apk, String message, boolean manual) {
         if (isFinishing() || isDestroyed()) return;
@@ -429,22 +427,16 @@ public final class MainActivity extends Page {
                 if (manual) toast(message);
             }
             case DOWNLOADING -> {
-                updateLabel.setText("Downloading update " + release.versionName + "…");
-                updateAction.setVisibility(View.GONE);
-                updateBanner.setVisibility(View.VISIBLE);
-            }
-            case INSTALLING -> {
-                updateLabel.setText("Installing update " + release.versionName + "…");
+                updateLabel.setText(getString(R.string.update_downloading,release.versionName));
                 updateAction.setVisibility(View.GONE);
                 updateBanner.setVisibility(View.VISIBLE);
             }
             case READY -> {
-                boolean silent = Build.VERSION.SDK_INT >= 31 && getPackageManager().canRequestPackageInstalls();
-                updateLabel.setText(silent ? "Installing update " + release.versionName + "…" : "Update " + release.versionName + " ready");
-                updateAction.setVisibility(silent ? View.GONE : View.VISIBLE);
+                updateLabel.setText(getString(R.string.update_ready,release.versionName));
+                updateAction.setVisibility(View.VISIBLE);
                 updateBanner.setVisibility(View.VISIBLE);
                 if (resumed && (manual || AppUpdater.shouldAutoPrompt(release))) {
-                    AppUpdater.install(this, apk, release);
+                    AppUpdater.install(this,AppUpdater.readyUpdate());
                 }
             }
             case UP_TO_DATE -> {
@@ -452,7 +444,12 @@ public final class MainActivity extends Page {
                 if (manual && message != null) toast(message);
             }
             case ERROR -> {
-                if (AppUpdater.readyRelease() == null) updateBanner.setVisibility(View.GONE);
+                AppUpdater.ReadyUpdate cached=AppUpdater.readyUpdate();
+                if (cached==null || !cached.apk().isFile()) updateBanner.setVisibility(View.GONE);
+                else {
+                    updateLabel.setText(getString(R.string.update_ready,cached.release().versionName));
+                    updateAction.setVisibility(View.VISIBLE);
+                }
                 if (manual && message != null) toast(message);
             }
         }
@@ -467,6 +464,7 @@ public final class MainActivity extends Page {
         super.onPause();
         resumed = false;
         generation++;
+        cancelDirectoryLoad();
         handler.removeCallbacks(reload);
         getContentResolver().unregisterContentObserver(observer);
         PhoneService.homeChanged = null;
@@ -478,6 +476,7 @@ public final class MainActivity extends Page {
 
     private void load() {
         if (!resumed) return;
+        cancelDirectoryLoad();
         int request = ++generation;
         boolean log = canReadCalls();
         boolean contactsPerm = granted(READ_CONTACTS);
@@ -487,11 +486,13 @@ public final class MainActivity extends Page {
         // Phase 1: If recents are empty, fetch the latest 120 calls immediately using CallLog cached
         // display names/photos so the Recents screen paints in milliseconds without waiting for all contacts.
         if (log && baseline.recents.isEmpty() && !baseline.hasCalls) {
+            android.os.CancellationSignal quickRead=quickDirectory=new android.os.CancellationSignal();
             Directory.READ_IO.execute(() -> {
+                if (quickRead.isCanceled()) return;
                 Directory quick = new Directory(app);
-                quick.loadCallsOnly(app, 120);
+                quick.loadCallsOnly(app,120,quickRead);
                 runOnUiThread(() -> {
-                    if (request != generation || !resumed || data != baseline) return;
+                    if (quickRead.isCanceled() || request!=generation || !resumed || data!=baseline) return;
                     if (!quick.recents.isEmpty()) {
                         data = quick;
                         refresh(false);
@@ -501,11 +502,13 @@ public final class MainActivity extends Page {
         }
         // Phase 2: Full contacts + call log load on dedicated READ_IO pool (never blocked by migrations).
         if (contactsPerm || log) {
+            android.os.CancellationSignal fullRead=fullDirectory=new android.os.CancellationSignal();
             Directory.READ_IO.execute(() -> {
+                if (fullRead.isCanceled()) return;
                 Directory snapshot = new Directory(app);
-                snapshot.load(app, log);
+                snapshot.load(app,log,fullRead);
                 runOnUiThread(() -> {
-                    if (request != generation || !resumed) return;
+                    if (fullRead.isCanceled() || request!=generation || !resumed) return;
                     // Guard against tests replacing `data` manually while an async load was in flight.
                     if (data != baseline && !data.hasCalls && !data.hasContacts && (!data.contacts.isEmpty() || !data.recents.isEmpty())) return;
                     Directory.cached = snapshot;
@@ -514,6 +517,12 @@ public final class MainActivity extends Page {
                 });
             });
         }
+    }
+    private void cancelDirectoryLoad() {
+        if (quickDirectory!=null) quickDirectory.cancel();
+        if (fullDirectory!=null) fullDirectory.cancel();
+        quickDirectory=null;
+        fullDirectory=null;
     }
 
     private void hideKeyboard() {

@@ -12,6 +12,8 @@ import javax.crypto.spec.GCMParameterSpec;
 final class NoticeVault {
     private static final String ALIAS="secretary.notices.v1";
     static final int OVERHEAD=12+16;
+    private static final int MAX_PDF_BYTES=16*1024*1024;
+    private static final int MAX_RECORD_BYTES=512*1024;
 
     private static byte[] crypt(String field,byte[] data,boolean seal) throws IOException {
         try {
@@ -34,6 +36,7 @@ final class NoticeVault {
     static String seal(String field,String text) throws IOException {
         byte[] plain=text.getBytes(StandardCharsets.UTF_8);
         try {
+            if (plain.length>MAX_RECORD_BYTES) throw new IOException("Notice record too large");
             String encoded=Base64.encodeToString(crypt(field,plain,true),Base64.NO_WRAP);
             if (!text.equals(read(field,encoded))) throw new IOException("Verification failed");
             return encoded;
@@ -41,15 +44,18 @@ final class NoticeVault {
     }
     static String read(String field,String encoded) throws IOException {
         try {
+            if (encoded.length()>((MAX_RECORD_BYTES+OVERHEAD+2)/3)*4) throw new IOException("Notice record too large");
             byte[] plain=crypt(field,Base64.decode(encoded,Base64.NO_WRAP),false);
             try { return new String(plain,StandardCharsets.UTF_8); }
             finally { Arrays.fill(plain,(byte)0); }
         } catch (IllegalArgumentException ex) { throw new IOException(ex); }
     }
     static byte[] readPdf(File file) throws IOException {
+        if (Files.size(file.toPath())>MAX_PDF_BYTES+OVERHEAD) throw new IOException("PDF too large");
         return crypt(file.getName(),Files.readAllBytes(file.toPath()),false);
     }
     static void writePdf(File file,byte[] plain) throws IOException {
+        if (plain.length>MAX_PDF_BYTES) throw new IOException("PDF too large");
         File temp=File.createTempFile("notice-",".tmp",file.getParentFile());
         try {
             try (FileOutputStream stream=new FileOutputStream(temp)) {

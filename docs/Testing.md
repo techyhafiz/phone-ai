@@ -1,6 +1,6 @@
 # Phone AI preview checks
 
-The preview uses package `hafiz.secretary.phone.preview`, version 1.1.4 (12). The APK retains the earlier preview signing certificate for an in-place upgrade.
+In 1.1.6, signing uses one spoken yes-or-no answer after draft approval. See the [1.1.5 stabilization report](Stabilization.md) for the earlier reliability checks and the last live Gemini test.
 
 ## Version 1.1.4
 
@@ -24,9 +24,9 @@ All 90 local tests passed. The regression suite checks that the draft, signature
 
 The preview APK and Android device tests were compiled. Device-specific checks still require an Android handset.
 
-- The source tests cover legacy signature migration, unreadable encrypted data, deletion, retained signed history, a device without a secure lock and rejection of stale approval.
-- On a test phone, check spoken approval, a fingerprint retry, screen-lock fallback, cancellation, phone lock not configured, and the original unsigned flow. Verify that cancellation preserves the draft and serial number and opens no sharing screen.
-- Check the spoken guidance in Marathi and Hindi during verification and after a failed attempt. Ensure it never requests a spoken PIN. Try an interruption and a second notice to confirm each signature requires a separate check.
+- The source tests cover legacy signature migration, unreadable encrypted data, deletion, and signing by voice on phones with and without a secure lock.
+- On a test phone, approve a sample draft and answer the signature question by voice. Check both the signed and unsigned PDFs. Try cancelling with “थांबा” to confirm the draft and serial are preserved.
+- Check the short signing question in Marathi and Hindi. Try an interruption and a second notice to confirm that each export requires its own spoken answer.
 - Upgrade a test installation containing a sample signature. Verify migration, deletion with Cancel and Delete, reappearance of Draw signature, and preservation of existing PDFs and badges.
 
 ## Previous successful live session
@@ -61,7 +61,7 @@ Run from the project directory with the Android SDK and JDK 17 installed.
 | Public PDF verification | Legacy migration, encrypted files, altered bytes, changed metadata binding, serial gaps, interrupted saves, exact comparison with the original and random access to the in-memory PDF reader. |
 | Voice and transcription | Simulated service errors switch Duplex → 4 Live → Live 1 while retaining the draft and transcription connection. Loss of transcription immediately cancels approval. Late events from an old connection are ignored. |
 | Photo reading | Simulated service failure and timeout try Hydrogen → Helium → 3.5 Flash-Lite, with 120 seconds for each attempt. Cancel prevents further retries and late results. Three full timeouts may take about six minutes. |
-| Marathi handwriting | The middle अ button and the assistant can each open the pad. The test sends synthetic finger events, pauses between strokes and checks the JPEG delivered to an offline OCR substitute. Recognition starts only after three seconds with the finger lifted. Other cases cover empty ink, clear, cancellation during a choice and an uncertain word. Confirmed spelling remains separate from the transcript and signature. |
+| Marathi handwriting | The middle अ button and the assistant can each open the pad. The test sends synthetic finger events, pauses between strokes and checks the JPEG delivered to an offline OCR substitute. Recognition starts after five seconds with the finger lifted. Other cases cover empty ink, clear, cancellation during a choice and an uncertain word. Confirmed spelling remains separate from the transcript and signature. |
 | Consent | Unfinished speech, stale approvals, ambiguous text, unresolved choices, “झालं का”, refusal, corrections, separate signature consent and save-only instructions. |
 | Editing | A unique edit changes only the requested occurrence. Undo restores the draft. A seven-second highlight identifies changed text. |
 | Handwriting controls | Check a partial erasure, undo, full reset and undoing the reset by examining the drawn pixels. Exercise switching to the camera permission prompt, a text preview or two alternatives without closing the call. |

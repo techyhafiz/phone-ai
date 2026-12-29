@@ -23,11 +23,14 @@ import javax.crypto.spec.GCMParameterSpec;
 
 final class SecretaryStore {
     static final ExecutorService STORAGE_IO = Executors.newSingleThreadExecutor();
+    static final ExecutorService STORAGE_READ = Executors.newFixedThreadPool(2);
     static final Directory.Entry ASSISTANT = new Directory.Entry(-10, "Secretary Personal AI", "", "Personal AI", true);
     static final String SOCIETY = "सिध्दीविनायक पार्क सहकारी गृहरचना संस्था मर्यादित";
     static final String SIGNER = "जी. ए. गोलांदाज";
     static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private static final String ALIAS = "secretary.device.key";
+    private static final Object KEY_LOCK = new Object();
+    private static final Object EXPORT_LOCK = new Object();
 
     static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("secretary", Context.MODE_PRIVATE);
@@ -35,7 +38,10 @@ final class SecretaryStore {
     static boolean hasKey(Context c) { return prefs(c).contains("sealed"); }
 
     private static SecretKey deviceKey() throws Exception { return deviceKey(ALIAS,true); }
-    static synchronized SecretKey deviceKey(String alias,boolean create) throws Exception {
+    static SecretKey deviceKey(String alias,boolean create) throws Exception {
+        synchronized (KEY_LOCK) { return getOrCreateKey(alias,create); }
+    }
+    private static SecretKey getOrCreateKey(String alias,boolean create) throws Exception {
         KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
         keys.load(null);
         if (keys.containsAlias(alias)) return (SecretKey) keys.getKey(alias, null);
@@ -62,7 +68,7 @@ final class SecretaryStore {
         return new String(cipher.doFinal(Base64.decode(prefs(c).getString("sealed", ""), Base64.NO_WRAP)), StandardCharsets.UTF_8);
     }
 
-    static void log(Context c, long time, long seconds) {
+    static synchronized void log(Context c, long time, long seconds) {
         SharedPreferences p = prefs(c);
         StringBuilder lines = new StringBuilder(time + "," + seconds);
         int count = 1;
@@ -78,8 +84,11 @@ final class SecretaryStore {
         for (String s : prefs(c).getString("calls", "").split(";")) {
             String[] cols = s.split(",");
             if (cols.length != 2) continue;
-            long time = Long.parseLong(cols[0]);
-            out.add(new Directory.Recent(ASSISTANT, time, Long.parseLong(cols[1]), CallLog.Calls.OUTGOING_TYPE, -time));
+            try {
+                long time=Long.parseLong(cols[0]), seconds=Long.parseLong(cols[1]);
+                if (time>0 && seconds>=0)
+                    out.add(new Directory.Recent(ASSISTANT,time,seconds,CallLog.Calls.OUTGOING_TYPE,-time));
+            } catch (NumberFormatException ignored) { /* Recover the remaining history rows. */ }
         }
         return out;
     }
@@ -381,14 +390,29 @@ final class SecretaryStore {
         SaveFailure(String message) { super(message); }
         SaveFailure(String message,Exception cause) { super(message,cause); }
     }
-    static synchronized int save(Context c,String text,boolean signed,java.util.function.BooleanSupplier current,Exporter exporter) throws IOException {
+    static int save(Context c,String text,boolean signed,java.util.function.BooleanSupplier current,Exporter exporter) throws IOException {
         return save(c,text,signed,"",current,exporter);
     }
-    static synchronized int save(Context c,String text,boolean signed,String reference,java.util.function.BooleanSupplier current,Exporter exporter) throws IOException {
-        if (text.trim().isEmpty() || !current.getAsBoolean() || draftLocked(c))
-            throw new SaveFailure("The draft or approval changed.");
+    static int save(Context c,String text,boolean signed,String reference,java.util.function.BooleanSupplier current,Exporter exporter) throws IOException {
+        synchronized (EXPORT_LOCK) { return export(c,text,signed,reference,current,exporter); }
+    }
+    private record DraftSnapshot(int last,int next,long signature,String sealed,String legacy,String checks,String reference) {
+        static DraftSnapshot capture(SharedPreferences p) {
+            return new DraftSnapshot(p.getInt("last",0),p.getInt("next",0),inkVersion(),p.getString("privateDraft",null),
+                    p.getString("draft",null),p.getString("draftChecks",null),p.getString("draftReference",null));
+        }
+    }
+    @android.annotation.SuppressLint("ApplySharedPref") // Export and rollback both require a durable receipt.
+    private static int export(Context c,String text,boolean signed,String reference,java.util.function.BooleanSupplier current,Exporter exporter) throws IOException {
+        SharedPreferences p=prefs(c);
+        DraftSnapshot snapshot;
+        synchronized (SecretaryStore.class) {
+            if (text.trim().isEmpty() || !current.getAsBoolean() || draftLocked(c))
+                throw new SaveFailure("The draft or approval changed.");
+            snapshot=DraftSnapshot.capture(p);
+        }
         String ref=reference == null ? "" : reference.trim();
-        int n=next(c), previous=last(c);
+        int n=Math.max(snapshot.last+1,snapshot.next);
         // A previous process can stop after writing a PDF but before indexing it.
         // Preserve that file and choose an unused serial.
         while (n<=MAX_NUMBER && (pdf(c,n).exists() || oldPdf(c,n).exists())) n++;
@@ -410,22 +434,19 @@ final class SecretaryStore {
         finally { Arrays.fill(plain,(byte)0); }
         boolean saved=false;
         try {
-            if (!current.getAsBoolean()) throw new SaveFailure("Saving was stopped before the notice was issued.");
-            SharedPreferences p=prefs(c);
-            String oldDraft=p.getString("privateDraft",null);
-            String oldLegacyDraft=p.getString("draft",null);
-            String oldChecks=p.getString("draftChecks",null);
-            String oldRef=p.getString("draftReference",null);
-            int oldNext=p.getInt("next",0);
-            saved=p.edit().putInt("last",n).remove("next").putString("notice"+n,record)
-                    .remove("privateDraft").remove("draft").remove("draftChecks").remove("draftReference").commit();
-            if (!saved) {
-                SharedPreferences.Editor rollback=p.edit().putInt("last",previous).remove("notice"+n)
-                        .putString("privateDraft",oldDraft).putString("draft",oldLegacyDraft)
-                        .putString("draftChecks",oldChecks).putString("draftReference",oldRef);
-                if (oldNext==0) rollback.remove("next"); else rollback.putInt("next",oldNext);
-                rollback.commit();
-                throw new SaveFailure("The phone could not add the PDF to saved notices.");
+            synchronized (SecretaryStore.class) {
+                if (!current.getAsBoolean() || !snapshot.equals(DraftSnapshot.capture(p)))
+                    throw new SaveFailure("The draft, signature or settings changed while saving. The new draft is kept.");
+                saved=p.edit().putInt("last",n).remove("next").putString("notice"+n,record)
+                        .remove("privateDraft").remove("draft").remove("draftChecks").remove("draftReference").commit();
+                if (!saved) {
+                    SharedPreferences.Editor rollback=p.edit().putInt("last",snapshot.last).remove("notice"+n)
+                            .putString("privateDraft",snapshot.sealed).putString("draft",snapshot.legacy)
+                            .putString("draftChecks",snapshot.checks).putString("draftReference",snapshot.reference);
+                    if (snapshot.next==0) rollback.remove("next"); else rollback.putInt("next",snapshot.next);
+                    rollback.commit();
+                    throw new SaveFailure("The phone could not add the PDF to saved notices.");
+                }
             }
             return n;
         } finally { if (!saved) dest.delete(); }

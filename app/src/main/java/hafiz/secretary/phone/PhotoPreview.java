@@ -83,8 +83,8 @@ final class PhotoPreview extends FrameLayout implements TextureView.SurfaceTextu
             finishCapture(null);
         }
     }
-    void capture() {
-        if (closed || taking || camera==null) return;
+    boolean capture() {
+        if (closed || taking || camera==null) return false;
         taking=true;
         Log.i("SecretaryFlow","photo_capture_start");
         int rotation=texture.getTag() instanceof Integer r ? r : displayRotation;
@@ -96,7 +96,7 @@ final class PhotoPreview extends FrameLayout implements TextureView.SurfaceTextu
             close();
             Bitmap captured=frame;
             if (captured==null) { finishCapture(null); return; }
-            Directory.IO.execute(() -> {
+            SecretaryStore.STORAGE_READ.execute(() -> {
                 byte[] result=null;
                 Bitmap scaled=null;
                 try {
@@ -121,7 +121,7 @@ final class PhotoPreview extends FrameLayout implements TextureView.SurfaceTextu
                 byte[] rawCopy=data==null ? null : Arrays.copyOf(data,data.length);
                 close();
                 if (rawCopy==null || rawCopy.length==0) { finishCapture(null); return; }
-                Directory.IO.execute(() -> {
+                SecretaryStore.STORAGE_READ.execute(() -> {
                     byte[] result=null;
                     Bitmap bmp=null, oriented=null;
                     try {
@@ -151,6 +151,7 @@ final class PhotoPreview extends FrameLayout implements TextureView.SurfaceTextu
             close();
             finishCapture(null);
         }
+        return true;
     }
     private static int sampleSize(int w,int h) {
         int longest=Math.max(w,h);

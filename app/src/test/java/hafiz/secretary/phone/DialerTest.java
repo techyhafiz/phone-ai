@@ -408,6 +408,13 @@ public class DialerTest {
         }
     }
 
+    private static void awaitManage(MainActivity activity) throws Exception {
+        ManageView manage=org.robolectric.util.ReflectionHelpers.getField(activity,"manage");
+        java.util.concurrent.Future<?> task=org.robolectric.util.ReflectionHelpers.getField(manage,"historyLoad");
+        task.get(5,java.util.concurrent.TimeUnit.SECONDS);
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
     @Test @Config(shadows=SecretaryTest.LocalKey.class) @GraphicsMode(GraphicsMode.Mode.NATIVE)
     public void manageTabDisplaysHistoryAndSignature() throws Exception {
         try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
@@ -418,6 +425,7 @@ public class DialerTest {
             signature.eraseColor(android.graphics.Color.BLACK);
             SecretaryStore.saveInk(a,signature);
             a.refresh(false);
+            awaitManage(a);
             render(a,"manage-saved","Saved notices","Call Secretary","More options for Secretary");
             assertNull(find(a.getWindow().getDecorView(),"Draw signature"));
             assertNull(find(a.getWindow().getDecorView(),"Upload PNG"));
@@ -432,12 +440,14 @@ public class DialerTest {
             popup.dismiss();
             SecretaryStore.draft(a,"Draft");
             a.refresh(false);
+            awaitManage(a);
             render(a,"manage-draft","Continue draft");
             assertNull(find(a.getWindow().getDecorView(),"Call Secretary"));
             SecretaryStore.prefs(a).edit().putInt("last",2).putString("date1","12/02/2027")
                     .putString("date2","13/02/2027").putBoolean("signed1",false).putBoolean("signed2",true)
                     .putString("body1","पहिली सूचना").putString("body2","दुसरी सूचना").apply();
             a.refresh(false);
+            awaitManage(a);
             render(a,"manage-badges","Signed","Unsigned");
             for (int which:new int[]{android.app.AlertDialog.BUTTON_NEGATIVE,android.app.AlertDialog.BUTTON_POSITIVE}) {
                 click(a,"More options for Secretary");

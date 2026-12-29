@@ -28,10 +28,16 @@ final class LiveLink implements CallAudio.Input {
     private static final long AUDIO_FAIL_QUEUE_BYTES = 131_072;
     private static final long CONTROL_FAIL_QUEUE_BYTES = 262_144;
     private static final int MAX_CONSECUTIVE_DROPPED_AUDIO = 35;
-    static final int OCR_TIMEOUT_SECONDS = 180;
+    private static final int MAX_TRANSCRIBE_RETRIES = 3;
+    private static final int MAX_TOOL_IDS = 4096;
+    private static final int MAX_PENDING_TOOLS = 16;
+    private static final long STABLE_TRANSCRIBE_MS = 60000;
+    static final int OCR_TIMEOUT_SECONDS = 120;
     private static final String SILENCE=Base64.encodeToString(new byte[6400],Base64.NO_WRAP);
     private boolean started, resuming;
     private int model, retries, stallReconnects;
+    private int droppedAudio;
+    private volatile boolean audioRecovery;
     private long userSpokeAt;
     private boolean stallFlushed;
     private Call activePhoto;
@@ -49,7 +55,7 @@ final class LiveLink implements CallAudio.Input {
                 .readTimeout(0,TimeUnit.SECONDS).pingInterval(15,TimeUnit.SECONDS)
                 .followRedirects(false).followSslRedirects(false).build();
         this.sockets=sockets==null ? client : sockets;
-        // Each model gets a fresh 180s deadline, sharing the connection pool with the voice client.
+        // Every OCR model gets one deadline, including any retry without thinking options.
         ocrClient=client.newBuilder().callTimeout(OCR_TIMEOUT_SECONDS,TimeUnit.SECONDS)
                 .connectTimeout(30,TimeUnit.SECONDS).writeTimeout(60,TimeUnit.SECONDS)
                 .readTimeout(OCR_TIMEOUT_SECONDS,TimeUnit.SECONDS).build();
@@ -62,13 +68,27 @@ final class LiveLink implements CallAudio.Input {
         connectVoice();
     }
     private void ready() {
-        if (!readyForCallAudio()) return;
+        if (closed || held || voice==null || !voice.ready || transcription==null || !transcription.ready) return;
+        audioRecovery=false;
         if (!started) { started=true; ui.connected(); }
         else if (ui.waitingForCallAudio()) ui.connected();
-        else ui.status("Listening");
+        else {
+            ui.status("Listening");
+            if (ui.callAudioRunning()) audioStarted();
+        }
     }
     boolean readyForCallAudio() {
-        return !closed && !held && voice!=null && voice.ready && transcription!=null && transcription.ready;
+        return !closed && !held && !audioRecovery && voice!=null && voice.ready && transcription!=null && transcription.ready;
+    }
+    void audioStarted() {
+        Socket v=voice;
+        if (v==null || !readyForCallAudio() || v.greetingSent) return;
+        v.greetingSent=true;
+        String greeting=resuming
+                ? "Voice connection restored. Continue with the current draft and wait for the caller. Do not greet again."
+                : "Greet the caller once now as requested.";
+        if (v.duplex) cue(greeting);
+        else v.postControl(userTurn(greeting));
     }
     boolean isDuplex() {
         Socket v=voice;
@@ -107,8 +127,7 @@ final class LiveLink implements CallAudio.Input {
                 clearVoiceWatchdog();
                 if (stallReconnects++ < 2) {
                     v.stop();
-                    ui.connectionChanged();
-                    resuming=started;
+                    voiceInterrupted();
                     connectVoice();
                 } else {
                     failed(v);
@@ -134,41 +153,70 @@ final class LiveLink implements CallAudio.Input {
         transcription.connect();
     }
     private void failed(Socket s) {
+        failed(s,0);
+    }
+    private void failed(Socket s,int statusCode) {
         if (closed || !s.current()) return;
         s.stop();
         if (held) { ui.expired(); return; }
+        if (statusCode==401 || s.stt && statusCode==403) {
+            ui.failure("Gemini rejected the API key or access. Check the key in Manage. Your draft is kept.");
+            return;
+        }
         if (s.stt) {
             // Invalidate pending approvals immediately, even during the reconnect delay.
             ui.transcriptionGap();
-            if (++retries > 5) { ui.failure("Transcription unavailable. Check your key, connection or quota."); return; }
+            if (s.readyAt>0 && SystemClock.elapsedRealtime()-s.readyAt>=STABLE_TRANSCRIBE_MS) retries=0;
+            if (++retries>MAX_TRANSCRIBE_RETRIES) {
+                ui.failure("Transcription unavailable. Check your connection or quota. Your draft is kept.");
+                return;
+            }
             ui.status("Reconnecting transcription…");
-            main.postDelayed(() -> renew(s), 500);
+            main.postDelayed(() -> renew(s),500L << (retries-1));
         } else {
-            clearVoiceWatchdog();
-            ui.connectionChanged();
+            voiceInterrupted();
             if (++model >= LIVE.length) { ui.failure("Voice unavailable. Check your key, connection or quota."); return; }
-            resuming = started;
             connectVoice();
         }
+    }
+    private void voiceInterrupted() {
+        clearVoiceWatchdog();
+        ui.connectionChanged();
+        resuming=started;
     }
     @Override public void error() { main.post(() -> { if (!closed && !held) ui.audioLost(); }); }
 
     @Override public synchronized void send(byte[] pcm) {
         Socket v=voice, t=transcription;
-        if (closed || held || v==null || !v.ready) return;
-        if (t==null || !t.ready) {
-            if (v.duplex) v.audio(Base64.encodeToString(new byte[pcm.length], Base64.NO_WRAP));
+        if (closed || held || audioRecovery || v==null || !v.ready || t==null || !t.ready) return;
+        long voiceBytes=v.ws.queueSize(), transcribeBytes=t.ws.queueSize();
+        long queued=Math.max(voiceBytes,transcribeBytes);
+        if (queued>AUDIO_DROP_QUEUE_BYTES) {
+            if (++droppedAudio==1) Log.i("SecretaryFlow","paired_audio_backpressure bytes="+queued);
+            if (queued>AUDIO_FAIL_QUEUE_BYTES || droppedAudio>=MAX_CONSECUTIVE_DROPPED_AUDIO
+                    || CallAudio.audible(pcm,0,pcm.length)) recoverAudio(voiceBytes>=transcribeBytes?v:t);
             return;
         }
+        droppedAudio=0;
         String encoded = Base64.encodeToString(pcm,Base64.NO_WRAP);
-        t.audio(encoded);
-        v.audio(encoded);
+        if (!t.audio(encoded)) recoverAudio(t);
+        else if (!v.audio(encoded)) recoverAudio(v);
+    }
+    private void recoverAudio(Socket socket) {
+        audioRecovery=true;
+        main.post(() -> {
+            if (!socket.current()) return;
+            // A partial speech turn cannot authorize edits or export after a transport discontinuity.
+            if (!socket.stt && transcription!=null && transcription.current()) renew(transcription);
+            failed(socket);
+        });
     }
     private final Runnable keepAlive=new Runnable() {
         @Override public void run() {
             if (closed || !held) return;
-            if (voice!=null && voice.ready) voice.audio(SILENCE);
-            if (transcription!=null && transcription.ready) transcription.audio(SILENCE);
+            if (voice!=null && voice.ready && voice.ws.queueSize()<AUDIO_DROP_QUEUE_BYTES && !voice.audio(SILENCE)) failed(voice);
+            if (transcription!=null && transcription.ready && transcription.ws.queueSize()<AUDIO_DROP_QUEUE_BYTES
+                    && !transcription.audio(SILENCE)) failed(transcription);
             main.postDelayed(this,200);
         }
     };
@@ -198,7 +246,7 @@ final class LiveLink implements CallAudio.Input {
     // fixed status cue. Never capture the display, a signature or an Android prompt.
     void cue(String message) {
         Socket v=voice;
-        if (closed || v==null || !v.ready) return;
+        if (closed || v==null || !v.ready || (!held && !readyForCallAudio())) return;
         int generation=++cardGeneration;
         String event="SECRETARY APP EVENT\n"+message;
         Log.i("SecretaryFlow","cue_send duplex="+v.duplex+" len="+message.length());
@@ -231,7 +279,7 @@ final class LiveLink implements CallAudio.Input {
                     "data",Base64.encodeToString(bytes.toByteArray(),Base64.NO_WRAP)));
         },Math.max(0,cardTime+1050-SystemClock.elapsedRealtime()));
     }
-    void close() {
+    synchronized void close() {
         if (closed) return;
         closed=true;
         main.removeCallbacksAndMessages(null);
@@ -252,7 +300,11 @@ final class LiveLink implements CallAudio.Input {
         volatile boolean ready, stopped;
         WebSocket ws;
         final String name;
-        private int droppedAudio;
+        long readyAt;
+        boolean greetingSent;
+        private final Runnable setupDeadline=() -> { if (!ready) failed(this); };
+        private final Runnable rotation=() -> renew(this);
+        private final Runnable stableVoice=() -> { if (current() && ready) stallReconnects=0; };
         Socket(boolean stt) {
             this.stt=stt;
             name=stt ? TRANSCRIBE : LIVE[model];
@@ -261,33 +313,14 @@ final class LiveLink implements CallAudio.Input {
         boolean current() { return !closed && !stopped && this==(stt ? transcription : voice); }
         void connect() {
             ws=sockets.newWebSocket(auth(duplex?INTERACTIONS:BIDI).build(),this);
-            main.postDelayed(() -> { if (!ready) failed(this); },18000);
+            main.postDelayed(setupDeadline,18000);
         }
         void postControl(JSONObject payload) {
             if (!current()) return;
-            if (!ws.send(payload.toString()) || ws.queueSize()>CONTROL_FAIL_QUEUE_BYTES) {
+            if (ws.queueSize()>CONTROL_FAIL_QUEUE_BYTES || !ws.send(payload.toString())) {
                 Log.i("SecretaryFlow","ws_control_fail stt="+stt+" model="+name+" q="+ws.queueSize());
                 main.post(() -> failed(this));
             }
-        }
-        // Drop stale audio frames when outbound WebSocket backpressure exceeds ~0.7s so voice
-        // never queues for minutes and bursts later; reconnect cleanly if backpressure persists.
-        void postAudio(JSONObject payload) {
-            if (!current()) return;
-            long queued=ws.queueSize();
-            if (queued>AUDIO_FAIL_QUEUE_BYTES) {
-                Log.i("SecretaryFlow","ws_audio_overflow stt="+stt+" model="+name+" q="+queued);
-                main.post(() -> failed(this));
-                return;
-            }
-            if (queued>AUDIO_DROP_QUEUE_BYTES) {
-                if (++droppedAudio==1 || droppedAudio%10==0)
-                    Log.i("SecretaryFlow","ws_audio_drop stt="+stt+" model="+name+" q="+queued+" drops="+droppedAudio);
-                if (droppedAudio>=MAX_CONSECUTIVE_DROPPED_AUDIO) main.post(() -> failed(this));
-                return;
-            }
-            droppedAudio=0;
-            if (!ws.send(payload.toString())) main.post(() -> failed(this));
         }
         @Override public void onOpen(WebSocket socket, Response response) {
             main.post(() -> {
@@ -323,9 +356,11 @@ final class LiveLink implements CallAudio.Input {
                 }
             });
         }
-        void audio(String b64) {
-            postAudio(duplex ? obj("event_type","input.audio.append","data",b64)
-                    : obj("realtimeInput",obj("audio",obj("mimeType","audio/pcm;rate=16000","data",b64))));
+        boolean audio(String b64) {
+            if (!current()) return false;
+            JSONObject payload=duplex ? obj("event_type","input.audio.append","data",b64)
+                    : obj("realtimeInput",obj("audio",obj("mimeType","audio/pcm;rate=16000","data",b64)));
+            return ws.send(payload.toString());
         }
         @Override public void onMessage(WebSocket socket,okio.ByteString data) { onMessage(socket,data.utf8()); }
         @Override public void onMessage(WebSocket socket,String raw) {
@@ -333,6 +368,7 @@ final class LiveLink implements CallAudio.Input {
             final JSONObject parsed;
             final java.util.List<byte[]> pcmChunks;
             try {
+                if (raw.length()>1_048_576) throw new JSONException("Live frame exceeds size limit");
                 parsed=new JSONObject(raw);
                 pcmChunks=extractAudio(parsed);
             } catch (JSONException | IllegalArgumentException invalid) {
@@ -388,25 +424,25 @@ final class LiveLink implements CallAudio.Input {
             String type=event.optString("event_type");
             if (event.has("error") || event.has("goAway") || type.equals("error") ||
                     type.equals("interaction.requires_reconnection") || type.equals("interaction.completed")) {
-                Log.i("SecretaryFlow","socket_event_fail stt="+stt+" model="+name+" type="+type);
-                failed(this);
+                JSONObject error=event.optJSONObject("error");
+                int code=serviceStatus(error==null?event:error);
+                Log.i("SecretaryFlow","socket_failure_code stt="+stt+" model="+name+" status="+code);
+                failed(this,code);
                 return;
             }
-            if (!ready && (event.has("setupComplete") || type.equals("interaction.created") || type.equals("interaction.connected"))) {
+            boolean setup=duplex?type.equals("interaction.created") || type.equals("interaction.connected")
+                    :event.has("setupComplete");
+            if (!ready && setup) {
                 ready=true;
+                readyAt=SystemClock.elapsedRealtime();
+                main.removeCallbacks(setupDeadline);
                 Log.i("SecretaryFlow","socket_ready stt="+stt+" model="+name);
-                if (stt) {
-                    retries=0;
-                    LiveLink.this.ready();
-                    main.postDelayed(() -> renew(this), 560000);
-                } else {
-                    stallReconnects=0;
-                    if (!duplex) postControl(userTurn(resuming ?
-                        "Connection restored. Continue using the supplied current state." : "Start with the requested greeting now."));
-                    LiveLink.this.ready();
-                }
+                if (stt) main.postDelayed(rotation,560000);
+                else main.postDelayed(stableVoice,60000);
+                LiveLink.this.ready();
                 return;
             }
+            if (!ready || (!held && !readyForCallAudio())) return;
             JSONObject content = event.optJSONObject("serverContent");
             if (stt) {
                 if (held || content==null) return;
@@ -419,17 +455,18 @@ final class LiveLink implements CallAudio.Input {
                 if (finalText!=null) {
                     String words=finalText.optString("text").trim();
                     if (!words.isEmpty()) {
-                        retries=0;
-                        ui.transcript(words);
+                        if (words.length()<=4096) ui.transcript(words);
+                        else {
+                            ui.transcriptionGap();
+                            LiveLink.this.cue("A long utterance could not be checked. Ask the caller to repeat it in shorter parts.");
+                        }
                     } else ui.interimDone();
                 } else if (content.optBoolean("turnComplete") || content.optBoolean("generationComplete")) {
                     ui.interimDone();
                 }
                 return;
             }
-            // Any response activity from voice clears the silent-stall watchdog.
-            if (!pcmChunks.isEmpty() || type.equals("function_call") || event.has("toolCall")
-                    || (content!=null && (content.has("outputTranscription") || content.optBoolean("turnComplete")))) {
+            if (pcmChunks.stream().anyMatch(pcm -> CallAudio.audible(pcm,0,pcm.length))) {
                 clearVoiceWatchdog();
             }
             // Live Interactions emits output.transcript.* for BOTH source="user" and source="model".
@@ -438,14 +475,14 @@ final class LiveLink implements CallAudio.Input {
             // Source: https://aistudio.google.com/docs/live-api/live-interactions.md#server-events
             if (type.equals("output.transcript.start")) {
                 String tid=event.optString("transcript_id");
-                if (!tid.isEmpty()) transcriptSources.put(tid,event.optString("source","model"));
+                if (!tid.isEmpty() && tid.length()<=160 && transcriptSources.size()<64)
+                    transcriptSources.put(tid,event.optString("source","model"));
             } else if (type.equals("output.transcript.stop")) {
                 transcriptSources.remove(event.optString("transcript_id"));
             } else if (type.equals("output.transcript.delta")) {
                 String tid=event.optString("transcript_id");
-                String src=event.optString("source",tid.isEmpty() ? "model" : transcriptSources.getOrDefault(tid,"model"));
+                String src=event.optString("source",tid.isEmpty()?"model":transcriptSources.getOrDefault(tid,""));
                 if ("model".equals(src) && !"interim".equals(event.optString("transcription_type"))) {
-                    clearVoiceWatchdog();
                     ui.assistantText(event.optString("delta",event.optString("text")));
                 }
             }
@@ -463,58 +500,123 @@ final class LiveLink implements CallAudio.Input {
             JSONObject cancel = event.optJSONObject("toolCallCancellation");
             if (cancel!=null) {
                 JSONArray ids=cancel.optJSONArray("ids");
-                for (int i=0; ids!=null && i<ids.length();i++) cancelled.add(ids.optString(i));
+                for (int i=0; ids!=null && i<ids.length();i++) {
+                    String id=ids.optString(i);
+                    if (validToolId(id) && remember(id) && pendingTools.contains(id)) cancelled.add(id);
+                    if (!current()) return;
+                }
                 ui.interrupted();
             }
             JSONObject tc=event.optJSONObject("toolCall");
             if (tc!=null) {
                 JSONArray calls=tc.getJSONArray("functionCalls");
-                for (int i=0;i<calls.length();i++) invoke(calls.getJSONObject(i));
+                for (int i=0;i<calls.length() && current();i++) invoke(calls.getJSONObject(i));
             }
         }
         private final java.util.Set<String> cancelled=new java.util.HashSet<>();
-        private final java.util.Set<String> handled=new java.util.LinkedHashSet<>();
+        private final java.util.Set<String> handled=new java.util.HashSet<>();
+        private final java.util.Set<String> pendingTools=new java.util.HashSet<>();
+        private final java.util.Set<String> acknowledgedTools=new java.util.HashSet<>();
+        private int serviceStatus(JSONObject error) {
+            if (error==null) return 0;
+            int numeric=error.optInt("code");
+            if (numeric>=400 && numeric<600) return numeric;
+            return switch (error.optString("status",error.optString("code")).toUpperCase(java.util.Locale.ROOT)) {
+                case "UNAUTHENTICATED", "INVALID_API_KEY" -> 401;
+                case "PERMISSION_DENIED", "FORBIDDEN" -> 403;
+                case "RESOURCE_EXHAUSTED", "RATE_LIMIT_EXCEEDED" -> 429;
+                case "INVALID_ARGUMENT" -> 400;
+                case "NOT_FOUND" -> 404;
+                case "UNAVAILABLE" -> 503;
+                default -> 0;
+            };
+        }
+        private boolean remember(String id) {
+            if (handled.contains(id)) return true;
+            if (handled.size()<MAX_TOOL_IDS) return handled.add(id);
+            Log.i("SecretaryFlow","tool_history_limit model="+name);
+            failed(this);
+            return false;
+        }
+        private boolean validToolId(String id) { return !id.isEmpty() && id.length()<=160; }
         void invoke(JSONObject event) throws JSONException {
-            String id=event.getString(duplex?"call_id":"id");
-            if (cancelled.contains(id) || !handled.add(id)) return;
-            if (handled.size()>256) handled.remove(handled.iterator().next());
-            String function=event.getString("name");
+            String id=event.optString(duplex?"call_id":"id");
+            if (!validToolId(id) || handled.contains(id) || !remember(id)) return;
+            String function=event.optString("name");
+            if (!function.matches("[a-z_]{1,40}")) {
+                reply(id,"unknown",obj("error","Invalid tool name"));
+                return;
+            }
+            if (pendingTools.size()>=MAX_PENDING_TOOLS) {
+                reply(id,function,obj("error","Another operation is in progress. Read the current context before retrying."));
+                return;
+            }
             Log.i("SecretaryFlow","tool_call name="+function+" model="+name);
             String key=duplex?"arguments":"args";
             JSONObject args=event.optJSONObject(key);
-            if (args==null) args=new JSONObject(event.optString(key,"{}"));
-            Consumer<JSONObject> reply=result -> {
-                if (!current() || cancelled.contains(id)) {
-                    if ("photo".equals(function)) {
-                        if (result.has("document_text")) {
-                            LiveLink.this.cue("PHOTO READ COMPLETE. Call read_context now to read photo_text. Tell the caller what you read in their language and clarify any [?] before writing.");
-                        } else if (result.has("error")) {
-                            LiveLink.this.cue("PHOTO FAILED. Tell the caller briefly that the photo could not be read and offer to retry or dictate.");
-                        }
-                    } else if ("write_word".equals(function) && result.has("selected_detail")) {
-                        LiveLink.this.cue("HANDWRITTEN INPUT CONFIRMED. Call read_context now to read selected_detail and the current draft. Check whether it fixes something in the notice or is a new addition, ask briefly if unclear, then apply with write_notice.");
-                    }
+            if (args==null) {
+                try { args=new JSONObject(event.optString(key,"{}")); }
+                catch (JSONException invalid) {
+                    reply(id,function,obj("error","Tool arguments must be a JSON object."));
                     return;
                 }
-                if (duplex) postControl(obj("event_type","function_result","call_id",id,"name",function,
-                        "is_error",result.has("error"),"result",result));
-                else {
-                    // Use scheduling=INTERRUPT for NON_BLOCKING functions so critical tool results
-                    // immediately override stale speech.
-                    // Source: https://aistudio.google.com/docs/live-api/tools.md#async-function-calling
-                    JSONObject resp=obj("name",function,"id",id,"response",result);
-                    if (isNonBlocking(function)) {
-                        try { resp.put("scheduling","INTERRUPT"); } catch (JSONException ignored) {}
-                    }
-                    postControl(obj("toolResponse",obj("functionResponses",array(resp))));
+            }
+            pendingTools.add(id);
+            Consumer<JSONObject> reply=result -> {
+                if (!pendingTools.remove(id) || !current()) return;
+                boolean wasCancelled=cancelled.remove(id);
+                boolean sentReceipt=acknowledgedTools.remove(id);
+                if (wasCancelled || sentReceipt) {
+                    if (!held && readyForCallAudio()) reportVisualResult(function,result);
+                    return;
                 }
+                reply(id,function,result);
             };
             if (held) reply.accept(obj("paused",true,"instruction","Phone call. Stay silent. No actions."));
             else ui.tool(function,args,reply);
+            // Photos and selections can outlast the Duplex tool response window.
+            boolean visual=switch (function) {
+                case "photo", "choose", "write_word" -> true;
+                default -> false;
+            };
+            if (duplex && visual && pendingTools.contains(id)) {
+                acknowledgedTools.add(id);
+                reply(id,function,obj("pending",true,"instruction","The app is waiting for the caller. "
+                        +"Give the requested guidance once. Read context for progress or after the app signals completion."));
+            }
+        }
+        private void reportVisualResult(String function,JSONObject result) {
+            switch (function) {
+                case "photo" -> {
+                    if (result.has("document_text"))
+                        cue("PHOTO READ COMPLETE. Use read_context to read photo_text. Clarify any [?] before writing.");
+                    else if (result.has("error"))
+                        cue("Photo could not be read or was cancelled. Check context and offer a retry or dictation if needed.");
+                }
+                case "write_word", "choose" -> {
+                    if (result.has("selected_detail"))
+                        cue("Selection confirmed. Read context and use selected_detail. Ask where it belongs only if unclear.");
+                    else if ("No selection. Ask for clarification.".equals(result.optString("error")))
+                        cue("Neither option was selected. Ask for the one missing detail.");
+                }
+            }
+        }
+        private void reply(String id,String function,JSONObject result) {
+            if (duplex) postControl(obj("event_type","function_result","call_id",id,"name",function,
+                        "is_error",result.has("error"),"result",result));
+            else {
+                JSONObject resp=obj("name",function,"id",id,"response",result);
+                if (isNonBlocking(function)) {
+                    try { resp.put("scheduling","INTERRUPT"); } catch (JSONException ignored) {}
+                }
+                postControl(obj("toolResponse",obj("functionResponses",array(resp))));
+            }
         }
         @Override public void onFailure(WebSocket socket,Throwable error, Response response) {
             Log.i("SecretaryFlow","ws_failure stt="+stt+" model="+name+" err="+(error==null?"null":error.getClass().getSimpleName()));
-            main.post(() -> failed(this));
+            int statusCode=response==null?0:response.code();
+            if (response!=null && response.body()!=null) response.close();
+            main.post(() -> failed(this,statusCode));
         }
         @Override public void onClosing(WebSocket socket,int code,String reason) {
             Log.i("SecretaryFlow","ws_closing stt="+stt+" model="+name+" code="+code);
@@ -527,9 +629,16 @@ final class LiveLink implements CallAudio.Input {
         void stop() {
             if (stopped) return;
             ready=false;
-            if (duplex && ws!=null) ws.send(obj("event_type","interaction.cancel").toString());
             stopped=true;
-            if (ws!=null) ws.close(1000,"end");
+            main.removeCallbacks(setupDeadline);
+            main.removeCallbacks(rotation);
+            main.removeCallbacks(stableVoice);
+            pendingTools.clear();
+            cancelled.clear();
+            acknowledgedTools.clear();
+            handled.clear();
+            transcriptSources.clear();
+            if (ws!=null) ws.cancel();
         }
     }
 
@@ -545,6 +654,8 @@ final class LiveLink implements CallAudio.Input {
     }
     private void recognize(byte[] bytes,String prompt,Consumer<String> done) {
         cancelPhoto();
+        if (closed) return;
+        if (bytes.length==0 || bytes.length>5*1024*1024) { done.accept(""); return; }
         String image=Base64.encodeToString(bytes,Base64.NO_WRAP);
         JSONObject contents=obj("contents",array(obj("parts",array(obj("text",prompt),
                 obj("inlineData",obj("mimeType","image/jpeg","data",image))))));
@@ -554,9 +665,12 @@ final class LiveLink implements CallAudio.Input {
         String plain=contents.toString();
         String withThinking=obj("contents",contents.optJSONArray("contents"),
                 "generationConfig",obj("thinkingConfig",obj("thinkingLevel","LOW"))).toString();
-        readPhoto(withThinking,plain,0,false,done);
+        readPhoto(withThinking,plain,0,false,ocrDeadline(),done);
     }
-    private void readPhoto(String json,String fallbackJson,int index,boolean triedPlain,Consumer<String> done) {
+    private static long ocrDeadline() {
+        return SystemClock.elapsedRealtime()+TimeUnit.SECONDS.toMillis(OCR_TIMEOUT_SECONDS);
+    }
+    private void readPhoto(String json,String plain,int index,boolean triedPlain,long deadline,Consumer<String> done) {
         if (closed) return;
         if (index==OCR.length) {
             Log.i("SecretaryFlow","ocr_exhausted");
@@ -565,58 +679,61 @@ final class LiveLink implements CallAudio.Input {
         }
         String modelName=OCR[index];
         long started=SystemClock.elapsedRealtime();
+        long remaining=deadline-started;
+        if (remaining<=0) {
+            readPhoto(json,plain,index+1,false,ocrDeadline(),done);
+            return;
+        }
         Log.i("SecretaryFlow","ocr_start model="+modelName+" idx="+index+" plain="+triedPlain+" payloadBytes="+json.length());
         Call call=ocrClient.newCall(auth("https://"+HOST+"/v1beta/models/"+modelName+":generateContent")
-                .post(RequestBody.create(json,MediaType.get("application/json; charset=utf-8"))).build());
+                .post(RequestBody.create(triedPlain?plain:json,MediaType.get("application/json; charset=utf-8"))).build());
+        call.timeout().timeout(remaining,TimeUnit.MILLISECONDS);
         activePhoto=call;
         call.enqueue(new Callback() {
             @Override public void onFailure(Call call,IOException ex) {
                 long ms=SystemClock.elapsedRealtime()-started;
                 Log.i("SecretaryFlow","ocr_fail model="+modelName+" err="+(ex==null?"null":ex.getClass().getSimpleName())+" ms="+ms);
-                next("",false);
+                next("",false,false);
             }
             @Override public void onResponse(Call call,Response response) {
                 StringBuilder text=new StringBuilder();
                 String finish="";
-                String apiStatus="";
                 boolean retryPlain=false;
+                boolean accessDenied=response.code()==401 || response.code()==403;
                 try (response) {
-                    String raw=response.body()==null ? "" : response.body().string();
-                    if (response.isSuccessful() && !raw.isEmpty()) {
+                    if (response.isSuccessful()) {
+                        String raw=HttpBody.readJson(response.body(),256*1024);
                         JSONObject result=new JSONObject(raw).getJSONArray("candidates").getJSONObject(0);
                         finish=result.optString("finishReason","STOP");
-                        if ("STOP".equals(finish) || "MAX_TOKENS".equals(finish)) {
+                        if ("STOP".equals(finish)) {
                             JSONArray parts=result.getJSONObject("content").getJSONArray("parts");
                             for (int i=0;i<parts.length();i++) if (!parts.getJSONObject(i).optBoolean("thought"))
                                 text.append(parts.getJSONObject(i).optString("text"));
                         }
                     } else {
-                        if (response.code()==400 && !triedPlain && fallbackJson!=null) retryPlain=true;
-                        if (!raw.isEmpty()) {
-                            JSONObject err=new JSONObject(raw).optJSONObject("error");
-                            if (err!=null) apiStatus=err.optString("status","");
-                        }
+                        retryPlain=response.code()==400 && !triedPlain;
                     }
                     long ms=SystemClock.elapsedRealtime()-started;
                     Log.i("SecretaryFlow","ocr_http model="+modelName+" code="+response.code()+" ms="+ms
-                            +" finish="+finish+" len="+text.length()+(apiStatus.isEmpty()?"":" status="+apiStatus)
+                             +" complete="+finish.equals("STOP")+" len="+text.length()
                             +(retryPlain?" retry=plain":""));
                 } catch (JSONException | IOException e) {
                     text.setLength(0);
                     long ms=SystemClock.elapsedRealtime()-started;
                     Log.i("SecretaryFlow","ocr_parse_err model="+modelName+" err="+e.getClass().getSimpleName()+" ms="+ms);
                 }
-                next(text.toString().trim(),retryPlain);
+                next(text.toString().trim(),retryPlain,accessDenied);
             }
-            void next(String result,boolean retryPlain) {
+            void next(String result,boolean retryPlain,boolean accessDenied) {
                 main.post(() -> {
                     if (closed || activePhoto!=call) return;
                     activePhoto=null;
                     if (!result.isEmpty()) done.accept(result);
-                    else if (retryPlain) {
+                    else if (accessDenied) done.accept("");
+                    else if (retryPlain && SystemClock.elapsedRealtime()<deadline) {
                         Log.i("SecretaryFlow","ocr_retry_plain model="+modelName);
-                        readPhoto(fallbackJson,fallbackJson,index,true,done);
-                    } else readPhoto(json,fallbackJson,index+1,triedPlain,done);
+                        readPhoto(json,plain,index,true,deadline,done);
+                    } else readPhoto(json,plain,index+1,false,ocrDeadline(),done);
                 });
             }
         });

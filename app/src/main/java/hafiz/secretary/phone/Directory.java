@@ -108,21 +108,23 @@ final class Directory {
         TelephonyManager tm = context.getSystemService(TelephonyManager.class);
         String iso = null;
         try { if (tm != null) iso = tm.getNetworkCountryIso(); }
-        catch (UnsupportedOperationException unavailable) { /* Wi-Fi only device */ }
+        catch (UnsupportedOperationException | SecurityException unavailable) { /* Wi-Fi or unavailable telephony */ }
         if (iso == null || iso.isEmpty()) iso = Locale.getDefault().getCountry();
         return iso.toUpperCase(Locale.ROOT);
     }
 
-    void load(Context app, boolean readLog) {
+    void load(Context app,boolean readLog) { load(app,readLog,new android.os.CancellationSignal()); }
+    void load(Context app,boolean readLog,android.os.CancellationSignal cancellation) {
         if (app.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
-            try { loadContacts(app); }
+            try { loadContacts(app,cancellation); }
             catch (RuntimeException unavailable) { contactsFailed = true; }
-            try { loadProfile(app.getContentResolver()); }
+            if (cancellation.isCanceled()) return;
+            try { loadProfile(app.getContentResolver(),cancellation); }
             catch (RuntimeException unavailable) { /* Profiles are optional on Android devices. */ }
             hasContacts = true;
         }
-        if (readLog) {
-            try { loadCalls(app.getContentResolver(), 500); }
+        if (readLog && !cancellation.isCanceled()) {
+            try { loadCalls(app.getContentResolver(),500,cancellation); }
             catch (RuntimeException unavailable) { callsFailed = true; }
             hasCalls = true;
         }
@@ -131,16 +133,16 @@ final class Directory {
     // Fast Phase-1 call log load using CallLog.Calls cached display columns so Recents paints immediately
     // without blocking on thousands of contact rows.
     // Source: android.provider.CallLog.Calls (API 35 SDK)
-    void loadCallsOnly(Context app, int limit) {
-        try { loadCalls(app.getContentResolver(), limit); }
+    void loadCallsOnly(Context app,int limit,android.os.CancellationSignal cancellation) {
+        try { loadCalls(app.getContentResolver(),limit,cancellation); }
         catch (RuntimeException unavailable) { callsFailed = true; }
         hasCalls = true;
     }
 
-    private void loadProfile(ContentResolver resolver) {
+    private void loadProfile(ContentResolver resolver,android.os.CancellationSignal cancellation) {
         Uri data = Uri.withAppendedPath(Profile.CONTENT_URI, Contacts.Data.CONTENT_DIRECTORY);
         try (Cursor c = resolver.query(data, new String[]{Phone.CONTACT_ID, Phone.DISPLAY_NAME, Phone.NUMBER, Phone.PHOTO_THUMBNAIL_URI},
-                Data.MIMETYPE + "=?", new String[]{Phone.CONTENT_ITEM_TYPE}, null)) {
+                 Data.MIMETYPE + "=?", new String[]{Phone.CONTENT_ITEM_TYPE},null,cancellation)) {
             if (c != null && c.moveToFirst() && c.getString(2) != null)
                 me = new Entry(c.getLong(0), c.getString(1), c.getString(2), "My number", false, false, photo(c.getString(3)));
         }
@@ -181,16 +183,16 @@ final class Directory {
         return number;
     }
 
-    private void loadContacts(Context app) {
+    private void loadContacts(Context app,android.os.CancellationSignal cancellation) {
         Set<String> seen = new HashSet<>(1024);
         SparseArray<String> typeCache = new SparseArray<>(16);
         android.content.res.Resources res = app.getResources();
         String[] columns = {Phone.CONTACT_ID, Phone.DISPLAY_NAME_PRIMARY, Phone.NUMBER,
                 Phone.TYPE, Phone.LABEL, Phone.STARRED, Phone.NORMALIZED_NUMBER, Phone.IS_SUPER_PRIMARY, Phone.PHOTO_THUMBNAIL_URI};
         String order = Phone.SORT_KEY_PRIMARY + " ASC, " + Phone.IS_SUPER_PRIMARY + " DESC";
-        try (Cursor c = app.getContentResolver().query(Phone.CONTENT_URI, columns, null, null, order)) {
+        try (Cursor c=app.getContentResolver().query(Phone.CONTENT_URI,columns,null,null,order,cancellation)) {
             if (c == null) { contactsFailed = true; return; }
-            while (c.moveToNext()) {
+            while (!cancellation.isCanceled() && c.moveToNext()) {
                 String number = Numbers.clean(c.getString(2));
                 if (!Numbers.callable(number)) continue;
                 int typeId = c.getInt(3);
@@ -220,14 +222,14 @@ final class Directory {
         }
     }
 
-    private void loadCalls(ContentResolver resolver, int limit) {
+    private void loadCalls(ContentResolver resolver,int limit,android.os.CancellationSignal cancellation) {
         Uri log = Calls.CONTENT_URI.buildUpon().appendQueryParameter(Calls.LIMIT_PARAM_KEY, String.valueOf(limit)).build();
         String[] cols = {Calls.NUMBER, Calls.DATE, Calls.DURATION, Calls.TYPE,
                 Calls._ID, Calls.NUMBER_PRESENTATION, Calls.CACHED_NAME, Calls.CACHED_NUMBER_LABEL,
                 Calls.CACHED_PHOTO_URI, Calls.CACHED_NORMALIZED_NUMBER};
-        try (Cursor c = resolver.query(log, cols, null, null, Calls.DEFAULT_SORT_ORDER)) {
+        try (Cursor c=resolver.query(log,cols,null,null,Calls.DEFAULT_SORT_ORDER,cancellation)) {
             if (c == null) { callsFailed = true; return; }
-            while (c.moveToNext()) {
+            while (recents.size()<limit && !cancellation.isCanceled() && c.moveToNext()) {
                 int presentation = c.getInt(5);
                 String number = presentation == Calls.PRESENTATION_ALLOWED ? Numbers.clean(c.getString(0)) : "";
                 if (!Numbers.callable(number)) number = "";

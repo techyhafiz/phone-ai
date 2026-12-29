@@ -56,10 +56,10 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Building $TAG (versionCode=$VERSION_CODE)"
 
-      - name: Run unit tests and build preview APK
+      - name: Run tests and lint and build preview APK
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug \
+          ./gradlew testDebugUnitTest lintDebug assembleDebug \
             -PsecretaryPreview \
             -PbuildNumber=${{ steps.ver.outputs.build_num }} \
             -PkeystorePath="$RUNNER_TEMP/signing.keystore" \
@@ -72,8 +72,12 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           mkdir -p release-out
           cp app/build/outputs/apk/debug/app-debug.apk release-out/Phone-AI.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify release-out/Phone-AI.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging release-out/Phone-AI.apk > "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='hafiz.secretary.phone.preview' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" "$RUNNER_TEMP/apk-badging.txt"
           SHA256=$(sha256sum release-out/Phone-AI.apk | awk '{print $1}')
           NOTES=$(git log -1 --pretty=%s)
           export SHA256 NOTES

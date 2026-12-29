@@ -18,8 +18,10 @@ final class ManageView extends LinearLayout {
     private final LinearLayout signature;
     private final LinearLayout resume;
     private final LinearLayout drafts;
-    private int shown = -1;
-    private boolean showingDraft;
+    private static final int HISTORY_PAGE_SIZE=24;
+    private int historyLimit=HISTORY_PAGE_SIZE,loadGeneration;
+    private java.util.concurrent.Future<?> historyLoad;
+    private record HistoryRow(int number,org.json.JSONObject record) {}
     ManageView(MainActivity host) {
         super(host);
         a = host;
@@ -75,6 +77,7 @@ final class ManageView extends LinearLayout {
         panel.addView(signature);
         panel.addView(a.text("Drafts",20,a.ink,true),a.size(FILL,48));
         resume = a.button(R.drawable.ic_call,"Continue draft",BLUE,WHITE,a::callSecretary);
+        resume.setVisibility(GONE);
         panel.addView(resume,a.margin(FILL,52,0,5));
         drafts=a.column();
         panel.addView(drafts);
@@ -86,12 +89,44 @@ final class ManageView extends LinearLayout {
 
     void refresh() {
         signature.setVisibility(SecretaryStore.ink(a).isFile() || SecretaryStore.legacyInk(a).isFile() ? GONE : VISIBLE);
-        String active=SecretaryStore.draft(a);
+        if (historyLoad!=null) historyLoad.cancel(true);
+        int request=++loadGeneration, limit=historyLimit;
+        android.content.Context app=a.getApplicationContext();
+        if (entries.getChildCount()==0) entries.addView(a.text("Loading saved notices…",16,a.soft,false));
+        historyLoad=SecretaryStore.STORAGE_READ.submit(() -> {
+            try {
+                String active=SecretaryStore.draft(app);
+                boolean unreadable=active.isEmpty() && SecretaryStore.prefs(app).contains("privateDraft");
+                var parked=SecretaryStore.parked(app);
+                var numbers=SecretaryStore.numbers(app);
+                var rows=new java.util.ArrayList<HistoryRow>();
+                for (int i=0;i<Math.min(numbers.size(),limit);i++) {
+                    if (Thread.currentThread().isInterrupted()) return;
+                    int number=numbers.get(i);
+                    rows.add(new HistoryRow(number,SecretaryStore.record(app,number)));
+                }
+                a.runOnUiThread(() -> {
+                    if (a.isDestroyed() || request!=loadGeneration) return;
+                    showHistory(active,unreadable,parked,rows,numbers.size()>limit);
+                });
+            } catch (RuntimeException e) {
+                android.util.Log.i("SecretaryFlow","history_load_failed type="+e.getClass().getSimpleName());
+                a.runOnUiThread(() -> {
+                    if (a.isDestroyed() || request!=loadGeneration) return;
+                    entries.removeAllViews();
+                    entries.addView(a.button(0,"Couldn't load notices · Retry",a.high,a.primary,this::refresh),a.size(FILL,48));
+                });
+            }
+        });
+    }
+    private void showHistory(String active,boolean unreadable,java.util.List<SecretaryStore.ParkedDraft> parked,
+                             java.util.List<HistoryRow> rows,boolean hasMore) {
         boolean hasDraft=!active.isEmpty();
         resume.setVisibility(hasDraft ? VISIBLE : GONE);
         drafts.removeAllViews();
         if (hasDraft) drafts.addView(excerpt(active),a.margin(FILL,WRAP,8,8));
-        for (SecretaryStore.ParkedDraft draft:SecretaryStore.parked(a)) {
+        if (unreadable) drafts.addView(a.text("This phone could not unlock the active draft.",16,a.soft,false));
+        for (SecretaryStore.ParkedDraft draft:parked) {
             LinearLayout card=a.column();
             card.setBackground(a.shape(a.card,18));
             a.pad(card,12,10);
@@ -99,18 +134,15 @@ final class ManageView extends LinearLayout {
             card.addView(a.button(0,"Resume draft",a.high,a.primary,() -> switchDraft(draft.id,null)),a.size(FILL,48));
             drafts.addView(card,a.margin(FILL,WRAP,0,6));
         }
-        int count = SecretaryStore.last(a);
-        if (shown == count && showingDraft==hasDraft) return;
-        showingDraft=hasDraft;
-        shown = count;
         entries.removeAllViews();
-        if (count == 0) {
+        if (rows.isEmpty()) {
             entries.addView(a.text("Your saved PDFs will appear here.",16,a.soft,false));
-            if (!hasDraft)
+            if (!hasDraft && !unreadable)
                 entries.addView(a.button(R.drawable.ic_call,"Call Secretary",BLUE,WHITE,a::callSecretary),a.margin(FILL,52,0,16));
         }
-        for (int n:SecretaryStore.numbers(a)) {
-            org.json.JSONObject record=SecretaryStore.record(a,n);
+        for (HistoryRow row:rows) {
+            int n=row.number;
+            org.json.JSONObject record=row.record;
             if (!record.has("text")) {
                 entries.addView(a.text("Notice · Unable to unlock notice",16,a.soft,false));
                 continue;
@@ -138,6 +170,10 @@ final class ManageView extends LinearLayout {
             item.setBackground(a.shape(a.card,20));
             entries.addView(item,a.margin(FILL,WRAP,0,6));
         }
+        if (hasMore) entries.addView(a.button(0,"More saved notices",a.high,a.primary,() -> {
+            historyLimit+=HISTORY_PAGE_SIZE;
+            refresh();
+        }),a.size(FILL,48));
     }
     private TextView excerpt(String text) {
         TextView value=a.text(text.replaceAll("\\s+"," "),16,a.ink,false);
@@ -164,7 +200,7 @@ final class ManageView extends LinearLayout {
 
     void verify(android.net.Uri uri) {
         a.toast("Checking on this phone…");
-        SecretaryStore.STORAGE_IO.execute(() -> {
+        SecretaryStore.STORAGE_READ.execute(() -> {
             String title, message;
             try (java.io.InputStream stream=a.getContentResolver().openInputStream(uri)) {
                 if (stream==null) throw new IOException();

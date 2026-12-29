@@ -21,7 +21,7 @@ verify_run() {
 }
 # Exercise navigation and editing before permissions or the dialer role are granted.
 adb shell am instrument -w -r -e class "$package.DeviceTest" "$runner" | tee "$out/fresh.txt"
-verify_run "$out/fresh.txt" 3
+verify_run "$out/fresh.txt" 7
 if [[ $(adb shell getprop ro.build.version.sdk | tr -d '\r') -lt 29 ]]; then
   exit 0
 fi

@@ -42,7 +42,7 @@ The Secretary call uses the regular phone call layout with **Mute · लिह�
 
 For a short Marathi name or word, ask “स्क्रीनवर बोटाने नाव लिहाल का? लिहून झाल्यावर थोडं थांबा. मी आपोआप वाचेन.” After agreement, open the pad with `write_word`. The secretary can also tap **लिहा** during a spelling choice. Keep the call connected. Use the camera for paper documents and visible issues.
 
-Three seconds after the final finger lift, the app submits an image of the handwriting to the same OCR chain used for photos, with a Marathi handwriting prompt. The countdown restarts on new strokes. Continuing to draw cancels a pending result. **पुसा** clears the strokes and **रद्द करा** returns to the call. Show the recognized word first. The secretary can choose **पुन्हा लिहा** to try again or **बरोबर आहे** to confirm. An uncertain result marked [?] needs correction. Read the confirmed name back once. A confirmed word becomes a spelling reference. It never signs, approves or shares a notice. When the secretary opens the pad independently, ask them to say “लिहिलं” after confirming so the assistant reads the new spelling from the call context.
+Five seconds after the final finger lift, the app submits an image of the handwriting to the same OCR chain used for photos, with a Marathi handwriting prompt. The countdown restarts on new strokes. The app ignores a recognition result for superseded strokes. **पुसा** clears the strokes and **रद्द करा** returns to the call. Show the recognized word first. The secretary can choose **पुन्हा लिहा** to try again or **बरोबर आहे** to confirm. An uncertain result marked [?] needs correction. Read the confirmed name back once. A confirmed word becomes a spelling reference. It never signs, approves or shares a notice. The assistant reads the new spelling from the current call context when the secretary confirms it.
 
 The toolbar uses an icon and short Marathi label for each action. **पेन** draws, **खोडा** erases under the finger, **मागे** undoes the most recent stroke, erasure or reset, **पुसा** clears the pad, and **रद्द करा** closes it. Clearing the pad stops the countdown. If the caller asks to see a notice, check two spellings or take a photo, switch screens immediately. Discard the unconfirmed word and cancel pending recognition so that a late result cannot take over the new view.
 
@@ -58,29 +58,27 @@ Use a large scrollable reading view with stable line numbers, independent of pri
 
 ## Approval, output and history
 
-Ask for approval of the current version, then ask “या नोटिशीवर तुमची सही लावू का?” Require an explicit choice. Use only the locally saved signature. Center सचिव and Gulabhusain Golandaj on separate lines beneath a requested signature. Use the supplied red Ganesha image on every page. Preserve the original typography, registration details and pagination with the corrected society name. Existing PDFs keep their original letterhead. Format paragraphs and allocate Digital/1, Digital/2 and so on only for successfully saved originals. Preserve finalized notices. A revision is a new draft. Re-sharing uses the existing file.
+Ask for approval of the current version, then ask “सही लावायची आहे का?” Require an explicit choice. Use only the locally saved signature. Center सचिव and जी. ए. गोलांदाज on separate lines beneath a requested signature. Use the supplied red Ganesha image on every page. Preserve the original typography, registration details and pagination with the corrected society name. Existing PDFs keep their original letterhead. Format paragraphs and allocate Digital/1, Digital/2 and so on only for successfully saved originals. Preserve finalized notices. A revision is a new draft. Re-sharing uses the existing file.
 
 Announce a successful save only after it succeeds. For a requested share say “नोटीस सेव्ह झाली. आता व्हॉट्सॲप उघडत आहे. कोणाला पाठवायची ते निवडा.” The secretary selects the recipient. Opening WhatsApp does not establish delivery. Support retrieval by date, topic or serial, questions, summaries, reading and reuse. Clarify multiple matches.
 
 Pin the humanoid icon and Secretary Personal AI first in Favourites. Allow repeat calls from Recents without a telephone number. Provide a smaller Manage tab with saved history and a three-dot menu for the persistent Gemini key. Show Draw signature until the first successful save. Then hide the signature card and offer Manage → ⋮ → Change signature. The spoken choice to sign each notice remains separate. Keep test credentials out of source, builds, documentation and logs.
 
-## Phone verification and saved signatures
+## Spoken signing and saved signatures
 
-Each new signed PDF needs both approval of the current draft and a separate decision to sign. A spoken yes opens Android's verification prompt. The app accepts Android's strong biometric or phone screen lock on Android 11 and later. Android 8–10 use the system credential confirmation screen. The app has no PIN entry field. The assistant never asks anyone to read a code aloud.
+Each new signed PDF needs approval of the current draft and a separate spoken yes to the signature question. A yes applies the locally saved signature. A no saves an unsigned PDF. Match the language of the conversation even if the notice itself is written in a different language.
 
-Ask “या नोटिशीवर तुमची सही लावू का? हो म्हटलं तर फोनवर बोट लावा किंवा स्क्रीन लॉक वापरा. पिन बोलून सांगू नका.” Wait for a separate spoken signature decision. Match the conversation language even if the notice is being written in a different language. Gemini provides guidance through the existing voice session. The Android prompt always shows the instructions as well. When the caller asks what to do, check the verification state and explain the next step. The external phone lock screen can temporarily cover the app. In that case the call sends silence until the app is visible again.
-
-The verification applies only to the pending draft and signature. Cancellation, unavailable authentication, a missing device lock, a changed signature or an interrupted connection must keep the draft and block the signed PDF. Never switch to unsigned automatically. Ask for fresh approval before another attempt. An explicitly unsigned notice needs no phone check. Re-sharing a saved file keeps the original signature and serial number.
+Consent applies to a single export of the approved draft. A cancellation, a changed signature or an interrupted export keeps the draft for fresh approval. When there is no saved signature, ask whether to save unsigned or keep the draft. Re-sharing a saved file keeps the original signature and serial number.
 
 The saved signature uses AES-256-GCM and a separate Android Keystore key. On launch, any previous unencrypted signature is migrated. The app verifies the encrypted file before removing the original. If migration fails, the app blocks signing with that old file and offers replacement or deletion in Manage. This encryption protects the reusable signature image. PDFs retain visible signatures so recipients can open them normally.
 
 Use **Manage → ⋮ → Delete signature** and confirm to remove the reusable image. **Draw signature** reappears. History uses the signed flag stored at issue time to display **Signed** or **Unsigned**. Neither deleting nor replacing the signature rewrites earlier PDFs.
 
-Implementation references include [Android authentication](https://developer.android.com/identity/sign-in/biometric-auth), [system credential confirmation](https://developer.android.com/reference/android/app/KeyguardManager#createConfirmDeviceCredentialIntent(java.lang.CharSequence,%20java.lang.CharSequence)), [Android Keystore](https://developer.android.com/privacy-and-security/keystore) and [Android audio focus](https://developer.android.com/media/optimize/audio-focus).
+Implementation references include [Android Keystore](https://developer.android.com/privacy-and-security/keystore) and [Android audio focus](https://developer.android.com/media/optimize/audio-focus).
 
 ## Background calls and interruptions
 
-Switching apps keeps the voice call active with a microphone foreground service. Use the ongoing call notification to return or end it. A backgrounded camera closes. Return to Secretary for screen actions. Phone verification on an external lock screen temporarily sends silence.
+Switching apps keeps the voice call active with a microphone foreground service. Use the ongoing call notification to return or end it. A backgrounded camera closes. Return to Secretary for screen actions.
 
 When an incoming phone call is detected, stop microphone capture, cancel approval, camera, pending signing and pending sharing. The real phone call takes priority. For a caller who is not marked as spam, request a brief reduction of competing audio through Android audio focus. Ask Gemini to say “फोन आलाय. कॉल झाल्यावर नोटीस पुढे करूया.” or “आपका फ़ोन आया है। कॉल के बाद नोटिस पूरा करेंगे।” Show the message on screen too. Android can deny audio focus. Avoid changing the global ringtone, answering or rejecting calls. Stop the announcement at answer, dismissal or the short timeout. Never send a phone number to Gemini for an interruption.
 
@@ -90,13 +88,13 @@ Duplex receives fixed, app-generated event cards over its existing live video in
 
 ## Notice review and protection
 
-Use the existing text review. For detected dates, times, meetings, amounts and other critical details the app requires a review tool call and fresh approval before offering the signature. Ask the caller to check the facts. The app can check the order of actions but cannot prove that every spoken detail was heard correctly.
+Check detected dates, times, names, venues, amounts and other critical details against the finalized transcript and confirmed values. Offer the signature after the current draft passes the checks and the caller clearly approves it. A known conflict requires resolution. If the online review is unavailable, a clear approval can proceed when the visible draft passes the local checks.
 
 Set the next unused number in **Manage → ⋮ → More settings** only when the user requests it. Never suggest this during a normal conversation. Accept a positive number of up to eight digits above the last saved number. Reuse an existing serial only to share the same original.
 
 Draft text, saved text, dates, signed flags and original PDF files use AES-256-GCM with a dedicated Android Keystore key. Older private files are migrated with verification. Serial numbers and the local call timeline remain available to the dialer. Open or share exposes a read-only PDF through a temporary Android URI grant. PDFs are public once exported. No password is required.
 
-Draw the original handwritten PNG with its proportions unchanged above सचिव and the signatory name. Keep the serial and date in the letterhead and leave the signature free of watermarks. Anyone with the public PDF can copy the visible signature. Existing PDFs retain their exact bytes.
+Draw the original handwritten PNG with its proportions unchanged above सचिव and the signatory name. Print the date and any explicitly requested reference number. Each original has an internal Digital serial. The public signature appears as plain handwriting. Anyone with the public PDF can copy the visible signature. Existing PDFs retain their exact bytes.
 
 Use **Manage → ⋮ → Verify PDF** to compare a selected PDF against the encrypted originals on this phone. The file is checked locally using SHA-256. An exact match works even after renaming. Printing to another PDF, editing or re-compressing can change the bytes. A missing match alone does not prove forgery. This check cannot authenticate the signer to another person. Preserve the original installation because clearing its data or uninstalling removes the reference copies.
 
@@ -119,7 +117,7 @@ The draft screen shows the notice for review. Say “सेव्ह करा�
 
 One finalized request can apply only one edit. A readback, approval, or retry of the same tool call cannot restore an earlier draft. Undo requires an explicit spoken request. The app rejects a reviewer suggestion that contradicts a confirmed value already present in the draft.
 
-The app handles clear spoken save, send and signature responses itself. Both the biometric prompt and a fallback screen-lock prompt are supplied by Android. When the phone cannot present either prompt, the signed PDF stays unissued and the draft remains available. A PDF is reported as saved only after writing it and recording its serial in Saved notices. Sharing starts from that saved record. If Android cannot open a sharing app, the saved notice stays available.
+The app handles clear spoken save, send and signature responses itself. It reports a PDF as saved after writing it and recording its serial in Saved notices. Sharing starts from that saved record. If Android cannot open a sharing app, the saved notice stays available.
 
 Starting a new notice saves the working draft and its pending checks under **Manage → Drafts**. Resuming a parked draft switches the working draft in the same storage transaction. Saved notices are final PDFs with assigned numbers. **Use as new draft** copies their text without copying the approval, signature decision or number. A new number is assigned only after saving.
 

@@ -1,12 +1,12 @@
 # Phone with Secretary Personal AI
 
-To sign a new notice, approve the draft by voice, then say yes to the signature question. Verify with your fingerprint or screen lock in the phone's prompt. Keep your PIN private. Cancelling keeps the draft. Say “सहीशिवाय सेव्ह करा” to save an unsigned copy after approval.
+To sign a new notice, approve the draft by voice. When Secretary asks “सही लावायची आहे का?”, say “हो” to use your saved signature or “नको” to save unsigned. Say “थांबा” to keep the draft for later.
 
 The reusable signature is encrypted on this phone. Use **Manage → ⋮ → Delete signature** to remove it. History badges show **Signed** or **Unsigned** for each original PDF. Previously issued PDFs keep their existing signatures and remain shareable.
 
 The handwriting controls use **पेन** for drawing, **खोडा** for a small correction, **मागे** for undo, **पुसा** to clear everything and **रद्द करा** to close. Undo also restores a cleared word. Asking for a camera, a notice or two alternatives replaces the pad and cancels unfinished recognition.
 
-During a Secretary call, tap **अ · लिहा** and write a short Marathi name with your finger. After a three-second pause with your finger lifted, the app automatically sends the pad image to Gemini for handwriting recognition. Keep writing to restart the countdown. **पुसा** clears the pad. Check the spelling, then tap **बरोबर आहे** or **पुन्हा लिहा**. If you opened the pad yourself, say **लिहिलं** to continue. Handwriting is separate from the signature saved in Manage.
+During a Secretary call, tap **अ · लिहा** and write a short Marathi name with your finger. After a five-second pause with your finger lifted, the app automatically sends the pad image to Gemini for handwriting recognition. Keep writing to restart the countdown. **पुसा** clears the pad. Check the spelling, then tap **बरोबर आहे** or **पुन्हा लिहा**. Confirming a spelling makes it available to Secretary immediately. Handwriting stays separate from the signature saved in Manage.
 
 Open **Manage → ⋮ → Gemini API key** to set a personal key. The key is encrypted using Android Keystore. Draw and save your signature in Manage. After saving, the signature card disappears. Use **Manage → ⋮ → Change signature** to replace it. Open **Recents → Favorites → Secretary** and allow microphone access. Camera access is requested only for photos. A Secretary call uses the network and can incur Google API charges. Switching apps keeps Secretary on the call. Use the call notification to return or hang up. For a real phone call, Secretary pauses and releases the microphone. It resumes only if its screen is open and unlocked when the call ends and both connections survive. Otherwise call Secretary again to continue your saved draft.
 
@@ -18,11 +18,11 @@ A native Android phone app for Android 8.0 and later. It uses Android Telecom fo
 
 ## Speech corrections
 
-A detected correction interrupts the old readback. The app checks requested facts before accepting edits. When two values conflict, answer aloud or tap your choice. Gemini 3.5 Flash-Lite checks the draft in the background using notice text and relevant details. This uses additional HTTP quota. Say “सेव्ह करा” to save locally or “व्हॉट्सॲपवर पाठवा” to save and open WhatsApp. If the online reviewer is unavailable, check the draft and say “मसुदा तपासला” followed by your request. The app blocks issuing while a known discrepancy is pending.
+A detected correction interrupts the old readback. The app checks requested facts before accepting edits. When two values conflict, answer aloud or tap your choice. Gemini 3.5 Flash-Lite checks the draft in the background using notice text and relevant details. This uses additional HTTP quota. Say “सेव्ह करा” to save locally or “व्हॉट्सॲपवर पाठवा” to save and open WhatsApp. If the online reviewer is unavailable, a clear approval can proceed when the visible draft passes the local checks. A known discrepancy blocks issuing until resolved.
 
 ## Drafts and saved notices
 
-Use **Continue draft** to resume the working notice or **New notice** to start with a blank one. Starting a new notice keeps your unfinished work under **Manage → Drafts**. **Resume draft** switches to a parked draft and keeps the current one. After saving, the app shows the assigned Digital number. In **Saved notices**, open the PDF or use **Use as new draft** to revise a copy. The issued PDF and its number stay with the original.
+Use **Continue draft** to resume the working notice or **New notice** to start with a blank one. Starting a new notice keeps your unfinished work under **Manage → Drafts**. **Resume draft** switches to a parked draft and keeps the current one. In **Saved notices**, open the PDF or use **Use as new draft** to revise a copy. Each original has an internal Digital number. The printed letterhead shows a reference number only when the caller requested its exact value.
 
 ## Public notices and local protection
 

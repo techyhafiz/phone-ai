@@ -21,7 +21,7 @@ public class SecretaryTest {
     public static class LocalKey {
         private static final java.util.Map<String,javax.crypto.SecretKey> keys=new java.util.HashMap<>();
         @org.robolectric.annotation.Implementation
-        protected static javax.crypto.SecretKey deviceKey(String alias,boolean create) throws Exception {
+        protected static synchronized javax.crypto.SecretKey deviceKey(String alias,boolean create) throws Exception {
             javax.crypto.SecretKey key=keys.get(alias);
             if (key==null && create) {
                 javax.crypto.KeyGenerator generator=javax.crypto.KeyGenerator.getInstance("AES");
@@ -33,23 +33,25 @@ public class SecretaryTest {
             return key;
         }
     }
-
-    @Test public void waitingForPhoneLockBlocksToolsAndOldApprovals() {
+    @Test public void exportApprovalRequiresASeparateMatchingAnswerAndIsConsumedOnce() {
         SecretaryStore.draft(app,"सूचना");
         NoticeSession s=new NoticeSession(app);
         s.heard("पाठवून दे");
         String ticket=s.read().optString("ticket");
         assertEquals("",s.requestApproval(obj("ticket",ticket)));
-        s.verification(true);
-        assertTrue(s.snapshot().optBoolean("phone_verification_pending"));
-        assertEquals("",s.read().optString("ticket"));
-        assertFalse(s.change(obj("ticket",ticket,"replacement","बदल"),false).isEmpty());
-        assertFalse(NoticeSession.cancelsVerification("हॅलो आता काय करू"));
-        assertTrue(NoticeSession.cancelsVerification("सही नको"));
-        assertTrue(NoticeSession.cancelsVerification("थांबा"));
-        s.verification(false);
+        assertFalse(s.authorizeSignature(obj("ticket",s.read().optString("ticket"),"sign","yes")).isEmpty());
+        s.heard("हो");
+        String answer=s.read().optString("ticket");
+        assertFalse(s.authorizeSignature(obj("ticket",answer,"sign","no")).isEmpty());
+        assertEquals("",s.authorizeSignature(obj("ticket",answer,"sign","yes")));
+        s.consumeApproval();
         assertFalse(s.approved());
+        assertFalse(s.authorizeSignature(obj("ticket",answer,"sign","yes")).isEmpty());
         assertFalse(s.requestApproval(obj("ticket",s.read().optString("ticket"))).isEmpty());
+        assertFalse(s.change(obj("ticket",s.read().optString("ticket"),"old","सूचना","replacement","बदल"),false).isEmpty());
+        assertFalse(NoticeSession.cancelsExport("हॅलो आता काय करू"));
+        assertTrue(NoticeSession.cancelsExport("सही नको"));
+        assertTrue(NoticeSession.cancelsExport("थांबा"));
         assertEquals("सूचना",SecretaryStore.draft(app));
         assertEquals(0,SecretaryStore.last(app));
     }
@@ -81,7 +83,7 @@ public class SecretaryTest {
     }
 
     @Test @Config(shadows=LocalKey.class) @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void voiceSigningSavesDirectlyWithoutPinOrBiometricLock() throws Exception {
+    public void spokenYesLetsTheFinishToolSignOnAPhoneWithoutScreenLock() throws Exception {
         shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
         shadowOf(app.getSystemService(android.app.KeyguardManager.class)).setIsDeviceSecure(false);
         SecretaryStore.draft(app,"सूचना");
@@ -92,23 +94,29 @@ public class SecretaryTest {
         SecretaryStore.defaultExporter=(layout,out) -> out.write(new byte[]{37,80,68,70});
         try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
             SecretaryActivity a=controller.get();
-            a.transcript("पाठवून द्या");
+            a.transcript("सेव्ह करा");
             String[] ticket={""};
             a.tool("read_context",obj(),r -> ticket[0]=r.optString("ticket"));
-            a.tool("approve",obj("ticket",ticket[0],"language","mr"),r -> assertTrue(r.optBoolean("approved")));
+            a.tool("approve",obj("ticket",ticket[0],"language","mr"),r -> {
+                assertTrue(r.optBoolean("approved"));
+                assertEquals("Ask \"सही लावायची आहे का?\" and wait for yes or no.",r.optString("ask"));
+            });
+            assertEquals(0,SecretaryStore.last(app));
             a.transcript("हो");
             a.tool("read_context",obj(),r -> ticket[0]=r.optString("ticket"));
             var responses=new java.util.ArrayList<org.json.JSONObject>();
             a.tool("finish",obj("ticket",ticket[0],"sign","yes"),responses::add);
-            for (int i=0;i<200 && (SecretaryStore.last(app)==0 || responses.isEmpty());i++) {
-                Thread.sleep(10);
-                shadowOf(android.os.Looper.getMainLooper()).idle();
-            }
+            SecretaryStore.STORAGE_IO.submit(() -> {}).get(5,java.util.concurrent.TimeUnit.SECONDS);
             shadowOf(android.os.Looper.getMainLooper()).idle();
             assertEquals(1,SecretaryStore.last(app));
+            assertTrue(SecretaryStore.pdf(app,1).isFile());
             assertTrue(SecretaryStore.signed(app,1));
-            assertTrue(SecretaryStore.pdf(app,1).exists());
+            assertEquals("",SecretaryStore.draft(app));
+            assertEquals(1,responses.size());
             assertEquals("Digital/1",responses.get(0).optString("saved"));
+            assertTrue(responses.get(0).optBoolean("signed"));
+            assertFalse(responses.get(0).optBoolean("sharing"));
+            assertNull(shadowOf(a).getNextStartedActivityForResult());
         } finally { SecretaryStore.defaultExporter=originalExporter; }
     }
 
@@ -393,9 +401,10 @@ public class SecretaryTest {
                 byte[] pcm=new byte[3200];
                 link.send(pcm);
                 assertEquals(1,calls.get(0).messages.size());
-                assertEquals(2,calls.get(1).messages.size()); // setup plus initial greeting turn; mic waits for STT
+                assertEquals(1,calls.get(1).messages.size()); // greeting also waits for both transports
                 org.robolectric.util.ReflectionHelpers.setField(link,"started",true);
                 calls.get(0).receive(obj("setupComplete",obj()));
+                link.audioStarted();
                 assertEquals(2,calls.size());
                 link.send(pcm);
                 assertEquals(2,calls.get(0).messages.size());
@@ -587,10 +596,10 @@ public class SecretaryTest {
         assertEquals("बैठक दुपारी ४:०० वाजता.",SecretaryStore.draft(app));
     }
 
-    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void clearSaveSignsDirectlyWithoutPinOrModelToolCalls() throws Exception {
+    @Test @Config(shadows=LocalKey.class) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void voiceFlowSignsOnceAfterFreshConsentOnAPhoneWithScreenLock() throws Exception {
         shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
-        shadowOf(app.getSystemService(android.app.KeyguardManager.class)).setIsDeviceSecure(false);
+        shadowOf(app.getSystemService(android.app.KeyguardManager.class)).setIsDeviceSecure(true);
         SecretaryStore.draft(app,"सूचना");
         Bitmap ink=Bitmap.createBitmap(55,20,Bitmap.Config.ARGB_8888);
         ink.eraseColor(android.graphics.Color.BLACK);
@@ -604,14 +613,22 @@ public class SecretaryTest {
             try {
                 a.transcript("सेव्ह करा");
                 assertTrue(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_signature_answer"));
+                a.transcript("थांबा");
                 a.transcript("हो");
-                for (int i=0;i<200 && SecretaryStore.last(app)==0;i++) {
-                    Thread.sleep(10);
-                    shadowOf(android.os.Looper.getMainLooper()).idle();
-                }
+                SecretaryStore.STORAGE_IO.submit(() -> {}).get(5,java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(0,SecretaryStore.last(app));
+                assertEquals("सूचना",SecretaryStore.draft(app));
+                a.transcript("जतन करा");
+                assertTrue(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_signature_answer"));
+                assertEquals(0,SecretaryStore.last(app));
+                a.transcript("होय");
+                a.transcript("होय");
+                SecretaryStore.STORAGE_IO.submit(() -> {}).get(5,java.util.concurrent.TimeUnit.SECONDS);
                 shadowOf(android.os.Looper.getMainLooper()).idle();
                 assertEquals(1,SecretaryStore.last(app));
                 assertTrue(SecretaryStore.signed(app,1));
+                assertEquals("",SecretaryStore.draft(app));
+                assertNull(shadowOf(a).getNextStartedActivityForResult());
             } finally { link.close(); }
         } finally { SecretaryStore.defaultExporter=originalExporter; }
     }
@@ -649,6 +666,14 @@ public class SecretaryTest {
     }
 
     // Replay service events locally. No network, microphone or quota is used.
+
+    private static String ticket(SecretaryActivity activity) {
+        String[] result={""};
+        activity.tool("read_context",obj(),response -> result[0]=response.optString("ticket"));
+        assertFalse("A current finalized transcript must supply a ticket",result[0].isEmpty());
+        return result[0];
+    }
+
     private static final class TestSocket implements okhttp3.WebSocket {
         final okhttp3.Request request;
         final okhttp3.WebSocketListener listener;
@@ -674,11 +699,15 @@ public class SecretaryTest {
     }
 
     private static LiveLink offlineCall(SecretaryActivity activity, java.util.List<TestSocket> calls) {
+        return offlineCall(activity,calls,SecretaryPrompt.LIVE.length-1);
+    }
+    private static LiveLink offlineCall(SecretaryActivity activity,java.util.List<TestSocket> calls,int model) {
         LiveLink link=new LiveLink(activity,"local-only",new okhttp3.OkHttpClient.Builder(),(request,listener) -> {
             TestSocket socket=new TestSocket(request,listener);
             calls.add(socket);
             return socket;
         });
+        org.robolectric.util.ReflectionHelpers.setField(link,"model",model);
         link.open();
         shadowOf(android.os.Looper.getMainLooper()).idle();
         return link;
@@ -791,14 +820,16 @@ public class SecretaryTest {
         try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
             var activity=controller.get();
             var calls=new java.util.ArrayList<TestSocket>();
-            LiveLink link=offlineCall(activity,calls);
+            LiveLink link=offlineCall(activity,calls,0);
             try {
                 assertEquals(2,calls.size());
                 TestSocket speech=calls.get(0);
                 assertTrue(speech.messages.get(0).contains("gemini-transcribe-live-1"));
                 speech.receive(obj("setupComplete",obj()));
                 assertEquals(2,calls.size());
-                assertTrue(calls.get(1).messages.get(0).contains("gemini-live-1"));
+                assertTrue(calls.get(1).messages.get(0).contains("gemini-live-duplex-1"));
+                assertTrue(calls.get(1).messages.get(0).contains("Model backchannel frequency: LOW."));
+                assertTrue(calls.get(1).messages.get(0).contains("Model interruption frequency: LOW."));
                 calls.get(1).receive(obj("error",obj("code",429)));
                 assertEquals(3,calls.size());
                 assertTrue(calls.get(1).closed);
@@ -808,15 +839,170 @@ public class SecretaryTest {
                 assertEquals(3,calls.size());
                 calls.get(2).receive(obj("error",obj("code",503)));
                 assertEquals(4,calls.size());
-                assertTrue(calls.get(3).messages.get(0).contains("gemini-live-duplex-1"));
-                assertTrue(calls.get(3).messages.get(0).contains("Model backchannel frequency: LOW."));
-                assertTrue(calls.get(3).messages.get(0).contains("Model interruption frequency: LOW."));
+                assertTrue(calls.get(3).messages.get(0).contains("gemini-live-1"));
                 assertFalse(speech.closed);
                 assertEquals(1,speech.messages.size());
-                calls.get(3).receive(obj("event_type","error","error",obj("code",503)));
+                calls.get(3).receive(obj("error",obj("code",503)));
                 assertEquals(4,calls.size());
                 assertEquals("मीटिंग पाच वाजता",SecretaryStore.draft(app));
             } finally { link.close(); }
+        }
+    }
+
+    @Test public void oneDuplexPairHandlesPairedBackpressureDelayedAndRepeatedTools() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="उद्या दुपारी ४:०० वाजता सभा आहे.";
+        SecretaryStore.draft(app,original);
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(a,calls,0);
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+                org.robolectric.util.ReflectionHelpers.setField(link,"started",true);
+                TestSocket stt=calls.get(0), duplex=calls.get(1);
+                assertTrue(duplex.request.url().encodedPath().endsWith("/interactions/live"));
+                duplex.receive(obj("event_type","interaction.created"));
+                stt.receive(obj("setupComplete",obj()));
+                int sttBefore=stt.messages.size(), duplexBefore=duplex.messages.size();
+                for (TestSocket slow:new TestSocket[]{stt,duplex}) {
+                    slow.fakeQueueSize=40000;
+                    for (int i=0;i<12;i++) link.send(new byte[3200]);
+                    slow.fakeQueueSize=0;
+                }
+                assertEquals(sttBefore,stt.messages.size());
+                assertEquals(duplexBefore,duplex.messages.size());
+                link.send(new byte[3200]);
+                assertEquals(sttBefore+1,stt.messages.size());
+                assertEquals(duplexBefore+1,duplex.messages.size());
+
+                stt.receive(obj("serverContent",obj("inputTranscription",obj("text","चार ऐवजी सहा वाजता करा"))));
+                String stale=ticket(a);
+                stt.receive(obj("serverContent",obj("inputTranscription",obj("text","नाही चार ऐवजी पाच वाजता करा"))));
+                duplex.receive(obj("event_type","function_call","call_id","stale-edit","name","write_notice",
+                        "arguments",obj("ticket",stale,"old","४:००","replacement","६:००")));
+                assertEquals(original,SecretaryStore.draft(app));
+                assertTrue(duplex.messages.stream().anyMatch(m -> m.contains("stale-edit") && m.contains("\"is_error\":true")));
+                var edit=obj("event_type","function_call","call_id","apply-time-edit","name","write_notice",
+                        "arguments",obj("ticket",ticket(a),"old","४:००","replacement","५:००"));
+                duplex.receive(edit);
+                assertEquals(original.replace("४:००","५:००"),SecretaryStore.draft(app));
+                for (int i=0;i<320;i++)
+                    duplex.receive(obj("event_type","function_call","call_id","read-"+i,"name","read_context","arguments",obj()));
+                int beforeReplay=duplex.messages.size();
+                duplex.receive(edit);
+                assertEquals(beforeReplay,duplex.messages.size());
+                assertEquals(original.replace("४:००","५:००"),SecretaryStore.draft(app));
+                assertEquals(2,calls.size());
+                assertEquals(0,SecretaryStore.last(app));
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void briefTranscriptionReconnectsCannotResetTheRetryBudget() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        SecretaryStore.draft(app,"मसुदा");
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(a,calls);
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+                org.robolectric.util.ReflectionHelpers.setField(link,"started",true);
+                calls.get(1).receive(obj("setupComplete",obj()));
+                TestSocket stt=calls.get(0);
+                for (int i=0;i<4;i++) {
+                    stt.receive(obj("setupComplete",obj()));
+                    stt.receive(obj("error",obj("code",503)));
+                    assertTrue(stt.closed);
+                    shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600L<<i));
+                    if (i<3) stt=calls.get(i+2);
+                }
+                assertEquals(5,calls.size());
+                assertTrue(calls.get(1).closed);
+                assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"Transcription unavailable. Check your connection or quota. Your draft is kept."));
+                assertEquals("मसुदा",SecretaryStore.draft(app));
+                assertEquals(0,SecretaryStore.last(app));
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void duplexPhotoGetsReceiptAndAnObsoletePreviewCannotUpload() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        shadowOf(app).grantPermissions(android.Manifest.permission.CAMERA);
+        var requests=new java.util.concurrent.atomic.AtomicInteger();
+        var builder=new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+            requests.incrementAndGet();
+            var result=obj("finishReason","STOP","content",obj("parts",SecretaryPrompt.array(obj("text","पाणी पुरवठा बंद"))));
+            String body=obj("candidates",SecretaryPrompt.array(result)).toString();
+            return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("fixture").body(okhttp3.ResponseBody.create(body,okhttp3.MediaType.get("application/json"))).build();
+        });
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            var link=new LiveLink(a,"local-only",builder,(request,listener) -> {
+                var socket=new TestSocket(request,listener);
+                calls.add(socket);
+                return socket;
+            });
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+                org.robolectric.util.ReflectionHelpers.setField(link,"started",true);
+                link.open();
+                shadowOf(android.os.Looper.getMainLooper()).idle();
+                calls.get(0).receive(obj("setupComplete",obj()));
+                TestSocket duplex=calls.get(1);
+                duplex.receive(obj("event_type","interaction.created"));
+                duplex.receive(obj("event_type","function_call","call_id","photo-old","name","photo","arguments",obj()));
+                assertTrue(duplex.messages.stream().anyMatch(m -> m.contains("photo-old") && m.contains("\"pending\":true")));
+                int obsolete=org.robolectric.util.ReflectionHelpers.getField(a,"previewGeneration");
+                DialerTest.click(a,"Cancel");
+                duplex.receive(obj("event_type","function_call","call_id","photo-new","name","photo","arguments",obj()));
+                int current=org.robolectric.util.ReflectionHelpers.getField(a,"previewGeneration");
+                assertNotEquals(obsolete,current);
+                a.capturedFromPreview(obsolete,new byte[]{1,2,3});
+                assertEquals(0,requests.get());
+                assertEquals("",new org.json.JSONObject(a.snapshot()).optString("photo_text"));
+                a.capturedFromPreview(current,new byte[]{4,5,6});
+                for (int i=0;i<200 && new org.json.JSONObject(a.snapshot()).optString("photo_text").isEmpty();i++) {
+                    Thread.sleep(10);
+                    shadowOf(android.os.Looper.getMainLooper()).idle();
+                }
+                assertEquals(1,requests.get());
+                assertEquals("पाणी पुरवठा बंद",new org.json.JSONObject(a.snapshot()).optString("photo_text"));
+                assertEquals(1,duplex.messages.stream().filter(m -> m.contains("photo-new") && m.contains("function_result")).count());
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void editingWhileAnExportRendersKeepsTheNewDraftAndFreesTheSerial() throws Exception {
+        String original="जुना मसुदा", newer="नवीन मसुदा";
+        assertTrue(SecretaryStore.draft(app,original));
+        var workers=java.util.concurrent.Executors.newFixedThreadPool(2);
+        var started=new java.util.concurrent.CountDownLatch(1);
+        var finish=new java.util.concurrent.CountDownLatch(1);
+        try {
+            var export=workers.submit(() -> SecretaryStore.save(app,original,false,() -> true,(layout,out) -> {
+                started.countDown();
+                try {
+                    if (!finish.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new java.io.IOException("Timed out waiting for test edit");
+                } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new java.io.IOException(e); }
+                out.write(new byte[]{37,80,68,70});
+            }));
+            assertTrue(started.await(3,java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(workers.submit(() -> SecretaryStore.draft(app,newer)).get(2,java.util.concurrent.TimeUnit.SECONDS));
+            finish.countDown();
+            var failure=assertThrows(java.util.concurrent.ExecutionException.class,() -> export.get(3,java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof SecretaryStore.SaveFailure);
+            assertEquals(newer,SecretaryStore.draft(app));
+            assertEquals(0,SecretaryStore.last(app));
+            assertFalse(SecretaryStore.pdf(app,1).exists());
+            assertEquals(1,SecretaryStore.save(app,newer,false,() -> true,(layout,out) -> out.write(new byte[]{37,80,68,70})));
+            assertEquals(newer,SecretaryStore.record(app,1).optString("text"));
+        } finally {
+            finish.countDown();
+            workers.shutdownNow();
         }
     }
 
@@ -830,6 +1016,7 @@ public class SecretaryTest {
             try {
                 TestSocket speech=calls.get(0);
                 speech.receive(obj("setupComplete",obj()));
+                calls.get(1).receive(obj("setupComplete",obj()));
                 speech.receive(obj("serverContent",obj("inputTranscription",obj("text","पाठवून दे"))));
                 String[] ticket={""};
                 activity.tool("read_context",obj(),r -> ticket[0]=r.optString("ticket"));
@@ -944,7 +1131,8 @@ public class SecretaryTest {
             assertEquals("/v1beta/models/"+SecretaryPrompt.OCR[1]+":generateContent",requests.get(1));
             assertEquals("/v1beta/models/"+SecretaryPrompt.OCR[2]+":generateContent",requests.get(2));
             assertEquals("/v1beta/models/"+SecretaryPrompt.OCR[2]+":generateContent",requests.get(3));
-            for (int i=0;i<4;i++) assertEquals(expectedNanos,deadlines.get(i).longValue());
+            for (int i=0;i<4;i++) assertTrue(deadlines.get(i)>0 && deadlines.get(i)<=expectedNanos);
+        assertTrue(deadlines.get(3)<=deadlines.get(2));
             for (int i=0;i<3;i++) assertTrue("OCR payload must request uppercase LOW thinkingLevel",bodies.get(i).contains("\"thinkingLevel\":\"LOW\""));
             assertFalse("Plain retry after HTTP 400 must omit thinkingConfig",bodies.get(3).contains("thinkingConfig"));
         } finally { link.close(); }
@@ -1095,6 +1283,12 @@ public class SecretaryTest {
         s.heard("मागची नोटीस पाठवा");
         assertTrue(s.canResend(2));
         assertFalse(s.canResend(1));
+        s.heard("What did the last notice say about how to send rent");
+        assertFalse(s.canResend(2));
+        s.heard("Send Digital/1");
+        assertFalse(s.canResend(2));
+        assertEquals(1,s.history("डिजिटल १").optInt("number"));
+        assertTrue(s.canResend(1));
         assertEquals(2,SecretaryStore.last(app));
         Letterhead multiple=new Letterhead(app,3,"01/01/2027",String.join("\n",java.util.Collections.nCopies(60,body)),true);
         assertTrue(multiple.pages.size()>2);
@@ -1122,6 +1316,12 @@ public class SecretaryTest {
                 "look at the saved notice","चार ऐवजी पाच करा आणि पाठवा","save without checking"}) {
             assertFalse(reject,NoticeSession.explicitIssue(reject));
         }
+        for (String share:new String[]{"शेवटची नोटीस शेअर करा","मागची नोटीस पुन्हा पाठवा","last notice share",
+                "please send me the last notice on WhatsApp"})
+            assertTrue(share,NoticeSession.shareLatest(share));
+        assertFalse(NoticeSession.shareLatest("Tell me what the last notice said about how to send rent"));
+        assertTrue(NoticeSession.saveOnlyRequest("सही नको, फक्त सेव्ह करा"));
+        assertFalse(NoticeSession.saveOnlyRequest("फक्त WhatsApp वर पाठवा"));
         for (String yes:new String[]{"हो","होय","हा","हो पाठवा","हो, सही लावा आणि पाठवा","सही लगा दो",
                 "सही लगा दीजिए","सही लावून व्हॉट्सॲपवर पाठवा","yes sign it","yes sign and send on whatsapp",
                 "sign and send","ok","okay","ठीक आहे","चालेल"}) {
@@ -1139,7 +1339,7 @@ public class SecretaryTest {
     @Test public void initialAndPhotoDraftsAcceptConfirmationAndBlankInterimsDoNotLockSession() throws Exception {
         shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
         NoticeSession s=new NoticeSession(app);
-        s.heard("हो");
+        s.heard("पाणी पुरवठा बंद राहील अशी नोटीस लिहा");
         assertEquals("",s.change(obj("ticket",s.read().optString("ticket"),"old","","replacement","पाणी पुरवठा बंद राहील"),false));
         assertEquals("पाणी पुरवठा बंद राहील",s.draft);
         s.heard("झालं का");
@@ -1156,6 +1356,7 @@ public class SecretaryTest {
                 org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
                 TestSocket stt=calls.get(0);
                 stt.receive(obj("setupComplete",obj()));
+                calls.get(1).receive(obj("setupComplete",obj()));
                 stt.receive(obj("serverContent",obj("interimInputTranscription",obj("text","   "))));
                 stt.receive(obj("serverContent",obj("inputTranscription",obj("text","सेव्ह करा"))));
                 assertTrue(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_signature_answer"));
@@ -1173,9 +1374,8 @@ public class SecretaryTest {
         }
     }
 
-    @Test public void assistantEchoDoesNotRevokeApprovalOrCancelVerification() throws Exception {
+    @Test public void assistantEchoDoesNotRevokeSignatureApproval() throws Exception {
         shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
-        shadowOf(app.getSystemService(android.app.KeyguardManager.class)).setIsDeviceSecure(true);
         SecretaryStore.draft(app,"सूचना");
         try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
             var a=controller.get();
@@ -1186,9 +1386,9 @@ public class SecretaryTest {
                 a.transcript("व्हॉट्सॲपवर पाठवा");
                 assertTrue(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_signature_answer"));
                 // Simulate speakerphone echo of the assistant's signature question.
-                a.assistantText("या नोटिशीवर तुमची सही लावू का? हो म्हटलं तर फोनवर बोट लावा किंवा स्क्रीन लॉक वापरा. पिन बोलून सांगू नका.");
-                a.transcript("नोटीशीवर तुमची सही लावू का");
-                a.transcript("पिन बोलून सांगू नका");
+                a.assistantText("सही लावायची आहे का?");
+                a.transcript("सही लावायची आहे का");
+                a.transcript("या नोटिशीवर सही लावू का");
                 assertTrue("Echo must not wipe approval",new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_signature_answer"));
                 // Also verify DraftReview accepts PASS with empty or non-enum field.
                 var passBody=obj("candidates",SecretaryPrompt.array(obj("finishReason","STOP",
@@ -1378,15 +1578,12 @@ public class SecretaryTest {
         try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
             var a=controller.get();
             var calls=new java.util.ArrayList<TestSocket>();
-            LiveLink link=offlineCall(a,calls);
+            LiveLink link=offlineCall(a,calls,0);
             try {
                 org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
                 TestSocket stt=calls.get(0);
                 stt.receive(obj("setupComplete",obj()));
-                // Force fallback to Duplex 1 (index 2) to test Live Interactions transcript source routing.
-                calls.get(1).receive(obj("error",obj("code",429)));
-                calls.get(2).receive(obj("error",obj("code",429)));
-                TestSocket duplex=calls.get(3);
+                TestSocket duplex=calls.get(1);
                 duplex.receive(obj("event_type","interaction.created"));
                 // User's own speech emitted on output.transcript.* with source="user" must NEVER pollute assistantSpeech.
                 duplex.receive(obj("event_type","output.transcript.start","transcript_id","t-user","source","user"));
@@ -1451,7 +1648,7 @@ public class SecretaryTest {
     }
 
     @Test public void expandedSignatureYesAndNoPhrasesWork() {
-        for (String yes:new String[]{"sign","sign it","use fingerprint","fingerprint","with signature",
+        for (String yes:new String[]{"sign","sign it","with signature",
                 "माझी सही लावा","हस्ताक्षर लगा दो","हस्ताक्षर करो","साइन कर दो","go ahead","do it","yes please"}) {
             assertEquals(yes,Boolean.TRUE,NoticeSession.signatureAnswer(yes));
         }
@@ -1459,6 +1656,8 @@ public class SecretaryTest {
                 "बिना साइन","सही नको, फक्त पाठवा","नहीं बस भेज दो","no, just send it"}) {
             assertEquals(no,Boolean.FALSE,NoticeSession.signatureAnswer(no));
         }
+        for (String credential:new String[]{"use fingerprint","fingerprint","verify","use my PIN"})
+            assertNull(credential,NoticeSession.signatureAnswer(credential));
     }
 
     @Test @Config(shadows=LocalKey.class) @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -1493,7 +1692,7 @@ public class SecretaryTest {
     }
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void savedNoticeHidesOpenAndNewButtonsAndAutoOpensWhatsappAfterAnnouncement() throws Exception {
+    public void saveOnlyWritesHistoryAndKeepsTheCallOpenWithoutShareButtons() throws Exception {
         shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
         SecretaryStore.draft(app,"सूचना");
         SecretaryStore.Exporter originalExporter=SecretaryStore.defaultExporter;
@@ -1507,14 +1706,19 @@ public class SecretaryTest {
                 a.transcript("सेव्ह करा");
                 assertTrue(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_signature_answer"));
                 a.transcript("सही नको");
-                for (int i=0;i<200 && (SecretaryStore.last(app)==0
-                        || org.robolectric.util.ReflectionHelpers.<Integer>getField(a,"shareId")==0);i++) {
+                for (int i=0;i<200 && !"Saved".equals(org.robolectric.util.ReflectionHelpers.<String>getField(a,"currentStatus"));i++) {
                     Thread.sleep(10);
                     shadowOf(android.os.Looper.getMainLooper()).idle();
                 }
                 shadowOf(android.os.Looper.getMainLooper()).idle();
                 assertEquals(1,SecretaryStore.last(app));
-                assertEquals(Integer.valueOf(1),org.robolectric.util.ReflectionHelpers.<Integer>getField(a,"shareId"));
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(12));
+                assertEquals("Saved",org.robolectric.util.ReflectionHelpers.<String>getField(a,"currentStatus"));
+                assertEquals(Integer.valueOf(0),org.robolectric.util.ReflectionHelpers.<Integer>getField(a,"shareId"));
+                android.content.Intent launched;
+                while ((launched=shadowOf(a).getNextStartedActivity())!=null)
+                    assertFalse(java.util.Set.of(android.content.Intent.ACTION_SEND,android.content.Intent.ACTION_CHOOSER).contains(launched.getAction()));
+                assertFalse(SecretaryStore.signed(app,1));
                 android.view.View root=a.getWindow().getDecorView();
                 assertNull("Open PDF option must not be shown",DialerTest.find(root,"PDF उघडा"));
                 assertNull("New notice option must not be shown",DialerTest.find(root,"नवीन नोटीस"));
@@ -1588,7 +1792,7 @@ public class SecretaryTest {
         }
     }
 
-    @Test public void voiceWriteNoticeUpdatesScreenAcrossSttLagMissingTicketAndFullRewrite() throws Exception {
+    @Test public void writeRequiresFreshTranscriptAndMatchesTheDisplayedPassage() throws Exception {
         shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
         try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
             var a=controller.get();
@@ -1596,30 +1800,36 @@ public class SecretaryTest {
             LiveLink link=offlineCall(a,calls);
             try {
                 org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
-                // 1. Model calls write_notice during STT lag (listening=true, no ticket yet): waits and applies cleanly.
+                // A missing ticket while the caller is still speaking cannot change anything.
                 a.interim("उद्या बैठक");
                 var firstResult=new java.util.ArrayList<org.json.JSONObject>();
                 a.tool("write_notice",obj("ticket","","old","","replacement","सूचना\nउद्या बैठक आहे."),firstResult::add);
                 a.transcript("उद्या बैठक आहे");
                 shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200));
                 assertEquals(1,firstResult.size());
-                assertTrue(firstResult.get(0).optBoolean("draft_updated"));
+                assertTrue(firstResult.get(0).has("error"));
+                assertEquals("",SecretaryStore.draft(app));
+                a.tool("write_notice",obj("ticket",ticket(a),"old","","replacement","सूचना\nउद्या बैठक आहे."),
+                        result -> assertTrue(result.toString(),result.optBoolean("draft_updated")));
                 assertEquals("सूचना\nउद्या बैठक आहे.",SecretaryStore.draft(app));
                 assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"उद्या बैठक आहे."));
 
-                // 2. Model calls write_notice with full rewrite (old="") and stale ticket on second spoken edit.
+                // A delayed tool cannot rewrite the draft using its original ticket.
                 a.transcript("वेळ संध्याकाळी ५ वाजता टाका");
                 var secondResult=new java.util.ArrayList<org.json.JSONObject>();
                 a.tool("write_notice",obj("ticket","stale-ticket","old","","replacement","सूचना\nउद्या संध्याकाळी ५ वाजता बैठक आहे."),secondResult::add);
                 assertEquals(1,secondResult.size());
-                assertTrue(secondResult.get(0).optBoolean("draft_updated"));
+                assertTrue(secondResult.get(0).has("error"));
+                assertEquals("सूचना\nउद्या बैठक आहे.",SecretaryStore.draft(app));
+                a.tool("write_notice",obj("ticket",ticket(a),"old","उद्या बैठक आहे.","replacement","उद्या संध्याकाळी ५ वाजता बैठक आहे."),
+                        result -> assertTrue(result.toString(),result.optBoolean("draft_updated")));
                 assertEquals("सूचना\nउद्या संध्याकाळी ५ वाजता बैठक आहे.",SecretaryStore.draft(app));
                 assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"उद्या संध्याकाळी ५ वाजता बैठक आहे."));
 
                 // 3. Whitespace-drifted old string still matches and updates screen cleanly.
                 a.transcript("ऑफिसमध्ये टाका");
                 var thirdResult=new java.util.ArrayList<org.json.JSONObject>();
-                a.tool("write_notice",obj("ticket","","old","उद्या  संध्याकाळी\n५ वाजता बैठक आहे.","replacement","उद्या संध्याकाळी ५ वाजता ऑफिसमध्ये बैठक आहे."),thirdResult::add);
+                a.tool("write_notice",obj("ticket",ticket(a),"old","उद्या  संध्याकाळी\n५ वाजता बैठक आहे.","replacement","उद्या संध्याकाळी ५ वाजता ऑफिसमध्ये बैठक आहे."),thirdResult::add);
                 assertEquals(1,thirdResult.size());
                 assertTrue(thirdResult.get(0).optBoolean("draft_updated"));
                 assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"उद्या संध्याकाळी ५ वाजता ऑफिसमध्ये बैठक आहे."));
@@ -1627,11 +1837,13 @@ public class SecretaryTest {
         }
     }
 
-    @Test public void photoOcrAcceptsMaxTokensAndDeliversCueIfToolCallWasCancelled() throws Exception {
+    @Test public void photoOcrRetriesTruncatedResultAndRecoversCancelledModelCallback() throws Exception {
         shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
         shadowOf(app).grantPermissions(android.Manifest.permission.CAMERA);
+        var attempts=new java.util.concurrent.atomic.AtomicInteger();
         var builder=new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
             String body="{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\",\"content\":{\"parts\":[{\"text\":\"पाणी पुरवठा बंद\"}]}}]}";
+            if (attempts.incrementAndGet()>1) body=body.replace("MAX_TOKENS","STOP");
             return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
                     .code(200).message("ok")
                     .body(okhttp3.ResponseBody.create(body,okhttp3.MediaType.get("application/json"))).build();
@@ -1644,6 +1856,7 @@ public class SecretaryTest {
                 calls.add(socket);
                 return socket;
             });
+            org.robolectric.util.ReflectionHelpers.setField(link,"model",SecretaryPrompt.LIVE.length-1);
             link.open();
             shadowOf(android.os.Looper.getMainLooper()).idle();
             try {
@@ -1686,6 +1899,7 @@ public class SecretaryTest {
                 String lastMsg=voice.messages.get(voice.messages.size()-1);
                 assertTrue(lastMsg.contains("\"clientContent\""));
                 assertTrue(lastMsg.contains("PHOTO READ COMPLETE"));
+                assertEquals(2,attempts.get());
                 assertEquals("पाणी पुरवठा बंद",new org.json.JSONObject(a.snapshot()).optString("photo_text"));
             } finally { link.close(); }
         }
@@ -1722,9 +1936,7 @@ public class SecretaryTest {
                 assertEquals("कुलकर्णी",new org.json.JSONObject(a.snapshot()).optString("selected_detail"));
                 // Verify write_notice can immediately apply the fix after confirmation.
                 var results=new java.util.ArrayList<org.json.JSONObject>();
-                a.tool("read_context",obj(),r -> {});
-                a.transcript("कुलकरनीच्या जागी कुलकर्णी करा");
-                a.tool("write_notice",obj("ticket","","old","कुलकरनी","replacement","कुलकर्णी"),results::add);
+                a.tool("write_notice",obj("ticket",ticket(a),"old","कुलकरनी","replacement","कुलकर्णी"),results::add);
                 assertEquals(1,results.size());
                 assertTrue(results.get(0).optBoolean("draft_updated"));
                 assertTrue(SecretaryStore.draft(app).contains("कुलकर्णी"));

@@ -27,6 +27,8 @@ public final class PhoneService extends InCallService {
     static final String INCOMING = "incoming", ONGOING = "ongoing";
     private final Map<Call, String> calls = new LinkedHashMap<>();
     private static PhoneService instance;
+    private static volatile boolean telecomBusy;
+    static boolean telecomBusy() { return telecomBusy; }
     static Runnable homeChanged, screenChanged;
     CallAudioState audio;
     Call waiting;
@@ -188,10 +190,11 @@ public final class PhoneService extends InCallService {
     }
 
     private void update() {
+        Call call=current();
+        telecomBusy=call!=null;
         SecretaryCallService.phoneChanged();
         redraw();
         NotificationManager nm = getSystemService(NotificationManager.class);
-        Call call = current();
         if (call == null) {
             nm.cancel(ONGOING_ID);
             nm.cancel(INCOMING_ID);

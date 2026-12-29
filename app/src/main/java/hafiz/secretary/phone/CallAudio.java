@@ -5,7 +5,7 @@ import android.media.*;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.NoiseSuppressor;
 import java.util.Arrays;
-import java.util.concurrent.*;
+import java.util.ArrayDeque;
 
 @SuppressWarnings("deprecation")
 final class CallAudio {
@@ -17,7 +17,12 @@ final class CallAudio {
     private final AudioFocusRequest focus;
     private final boolean priorSpeaker;
     private final int priorMode;
-    private final BlockingQueue<byte[]> frames = new LinkedBlockingQueue<>(240);
+    // Eight seconds of 24 kHz, 16-bit mono PCM absorbs short generation bursts.
+    private static final int MAX_QUEUED_PCM_BYTES=384000;
+    private record Frame(byte[] data,long generation) {}
+    private final ArrayDeque<Frame> frames=new ArrayDeque<>();
+    private int queuedBytes;
+    private long playingGeneration=-1;
     private final Object speakerLock = new Object();
     private AudioRecord mic;
     private AudioTrack speaker;
@@ -25,7 +30,7 @@ final class CallAudio {
     private NoiseSuppressor noise;
     private Thread reader, player;
     private volatile boolean stopped, captureStopped;
-    volatile boolean muted,privateScreen;
+    volatile boolean muted;
     private volatile long playbackGeneration;
     private volatile long silenceAfter;
     private volatile long lastAudibleAt;
@@ -82,50 +87,38 @@ final class CallAudio {
                     int n = mic.read(pcm,0,pcm.length);
                     if (n < 0) throw new IllegalStateException();
                     if (n == 0 || stopped || captureStopped) continue;
-                    if (muted || privateScreen) Arrays.fill(pcm,0,n,(byte)0);
+                    if (muted) Arrays.fill(pcm,0,n,(byte)0);
                     input.send(n==pcm.length ? pcm : Arrays.copyOf(pcm,n));
                 }
             } catch (RuntimeException e) { if (!stopped && !captureStopped) input.error(); }
         },"Secretary microphone");
         player = new Thread(() -> {
-            long activeGeneration = playbackGeneration;
             try {
                 while (!stopped) {
-                    byte[] data = frames.take();
-                    long turn = playbackGeneration;
-                    if (turn != activeGeneration) {
-                        flushSpeaker();
-                        activeGeneration = turn;
-                    }
+                    Frame frame=nextFrame();
+                    if (frame==null) break;
+                    byte[] data=frame.data;
+                    long turn=frame.generation;
                     for (int i=0; i<data.length && !stopped;) {
-                        if (turn != playbackGeneration) {
-                            flushSpeaker();
-                            activeGeneration = playbackGeneration;
-                            break;
-                        }
                         int chunk = Math.min(data.length-i,1200);
                         int n;
                         synchronized (speakerLock) {
-                            if (stopped || speaker == null) break;
-                            if (turn != playbackGeneration) {
-                                flushSpeakerLocked();
-                                activeGeneration = playbackGeneration;
-                                break;
-                            }
+                            if (stopped || speaker==null || turn!=playbackGeneration) break;
                             n = speaker.write(data,i,chunk,AudioTrack.WRITE_NON_BLOCKING);
+                            if (n>0 && audible(data,i,n)) {
+                                long now=android.os.SystemClock.elapsedRealtime();
+                                lastAudibleAt=now;
+                                silenceAfter=now+450;
+                            }
                         }
                         if (n<0) throw new IllegalStateException();
                         if (n==0) {
                             Thread.sleep(10);
                             continue;
                         }
-                        if (audible(data,i,n)) {
-                            long now=android.os.SystemClock.elapsedRealtime();
-                            lastAudibleAt=now;
-                            silenceAfter=now+450;
-                        }
                         i+=n;
                     }
+                    synchronized (speakerLock) { playingGeneration=-1; }
                 }
             } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
             catch (RuntimeException e) { if (!stopped) input.error(); }
@@ -133,8 +126,15 @@ final class CallAudio {
         reader.start();
         player.start();
     }
-    private void flushSpeaker() {
-        synchronized (speakerLock) { flushSpeakerLocked(); }
+    private Frame nextFrame() throws InterruptedException {
+        synchronized (speakerLock) {
+            while (!stopped && frames.isEmpty()) speakerLock.wait();
+            if (stopped) return null;
+            Frame frame=frames.removeFirst();
+            queuedBytes-=frame.data.length;
+            playingGeneration=frame.generation;
+            return frame;
+        }
     }
     private void flushSpeakerLocked() {
         if (!stopped && speaker != null && speaker.getState() == AudioTrack.STATE_INITIALIZED) {
@@ -145,11 +145,15 @@ final class CallAudio {
             } catch (IllegalStateException ignored) {}
         }
     }
-    void output(byte[] pcm) {
-        if (stopped || pcm == null || pcm.length == 0) return;
-        // Keep queue bounded so stale audio can never pile up indefinitely.
-        while (!frames.offer(pcm)) {
-            if (frames.poll() == null) break;
+    boolean output(byte[] pcm) {
+        if (stopped || pcm==null || pcm.length==0 || (pcm.length&1)!=0) return true;
+        synchronized (speakerLock) {
+            if (stopped) return true;
+            if (pcm.length>MAX_QUEUED_PCM_BYTES-queuedBytes) return false;
+            frames.addLast(new Frame(pcm,playbackGeneration));
+            queuedBytes+=pcm.length;
+            speakerLock.notify();
+            return true;
         }
     }
     // Duplex delivers PCM during pauses too. Only audible playback should show Speaking
@@ -163,13 +167,18 @@ final class CallAudio {
         return length>1 && energy>(length/2L)*128*128;
     }
     boolean speaking() { return android.os.SystemClock.elapsedRealtime()<silenceAfter; }
-    boolean hasQueuedAudio() { return !frames.isEmpty(); }
+    boolean hasQueuedAudio() {
+        synchronized (speakerLock) { return playingGeneration==playbackGeneration || !frames.isEmpty(); }
+    }
     long lastAudibleAt() { return lastAudibleAt; }
     void interrupt() {
-        playbackGeneration++;
-        silenceAfter=0;
-        frames.clear();
-        flushSpeaker();
+        synchronized (speakerLock) {
+            playbackGeneration++;
+            silenceAfter=0;
+            frames.clear();
+            queuedBytes=0;
+            flushSpeakerLocked();
+        }
     }
     void stopCapture() {
         if (captureStopped) return;
@@ -186,10 +195,11 @@ final class CallAudio {
     void close(boolean phone) {
         if (stopped) return;
         stopped = true;
-        frames.clear();
         if (player!=null) player.interrupt();
         stopCapture();
         synchronized (speakerLock) {
+            frames.clear();
+            queuedBytes=0;
             if (speaker!=null) {
                 try { speaker.pause(); speaker.flush(); speaker.stop(); } catch (IllegalStateException ignored) { }
                 speaker.release();

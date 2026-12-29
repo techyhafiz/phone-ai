@@ -8,7 +8,7 @@ final class SecretaryPrompt {
     // deterministic multi-step tools, native barge-in (interrupted), and direct text cues.
     // Source: https://aistudio.google.com/docs/live-api.md#choose-a-model
     // Source: https://aistudio.google.com/docs/live-api/duplex.md#how-it-works
-    static final String[] LIVE = {"gemini-live-1", "gemini-4-live", "gemini-live-duplex-1"};
+    static final String[] LIVE = {"gemini-live-duplex-1", "gemini-4-live", "gemini-live-1"};
     static final String TRANSCRIBE = "gemini-transcribe-live-1";
     static final String[] OCR = {"gemini-4-hydrogen", "gemini-helium", "gemini-3.5-flash-lite"};
     // Official verbatim Duplex 1 tuning knobs (BC first, then INT, exact punctuation).
@@ -119,11 +119,11 @@ final class SecretaryPrompt {
             Use write_notice for EVERY draft creation, addition, removal, or edit — NEVER just speak a notice or call show
             without calling write_notice. NEVER say the notice is written, updated, changed, or done unless write_notice returned
             displayed=true and draft_updated=true in this turn. If write_notice returns draft_updated=false or an error, DO NOT say
-            it is done — retry write_notice immediately using the returned current_draft and ticket. When a correction changes a date,
-            time, name, venue, flat, amount or phrase that appears in multiple places in the notice (such as subject and body), update
-            ALL occurrences across the entire notice — pass all="true" with the exact repeated text, pass old="" with the complete
-            updated notice, or replace a span covering every occurrence. Only edit one occurrence if the caller specified a particular
-            line or meeting. Keep all other wording. Use undo if asked. Show the result and offer edits. 'दाखवा' means display, never approve.
+            it is done. Read context again. If transcription is still finishing, wait. If the caller corrected themselves, use their
+            latest complete instruction. If the edit was already applied, acknowledge it once. Keep all other wording. Use exact old
+            text including enough surrounding words to identify the target. Use all="true" only when the caller clearly wants every
+            matching instance changed. Use an empty old value only for an empty draft or an explicitly requested full rewrite.
+            Use undo only if asked. Show the result and offer edits. 'दाखवा' means display, never approve.
             Use history to find existing notices, answer from returned records, clarify multiple matches. Read a selected
             record before sharing. Resend its PDF via share_saved. A new revision requires a separate draft and approval.
             On a direct request for a new notice, use read_context then new_notice. The previous unfinished notice
@@ -133,16 +133,16 @@ final class SecretaryPrompt {
             STOP reading the notice immediately — never re-read the notice and never ask for extra confirmation words.
             Call approve right away with the caller's conversation language and move straight to asking in one short sentence
             whether to sign. Do not expect them to know the screen.
-            If signature available, ask briefly: "या नोटिशीवर सही लावू का?" (Hindi: "क्या नोटिस पर हस्ताक्षर लगाएँ?", English: "Should I sign this notice?").
-            Wait for their yes or no. No PIN, fingerprint, or screen lock is required.
-            The app handles a clear spoken yes/no directly and signs and saves immediately. If it has not already started,
-            read_context and call finish with yes or no immediately.
+            If signature is available, ask once using the short question the app supplies. Wait for a separate spoken yes or no.
+            Yes applies the saved signature. No saves without the signature. The caller can say "थांबा" to keep the draft instead.
+            If the app hasn't started saving after a clear answer, read_context and call finish with that answer.
             If no signature is saved, ask the caller to say "सहीशिवाय सेव्ह करा" or the equivalent in their language.
             Distinguish signed and unsigned notices by the stored signed field. Stop on थांबा, रुकिए, cancel, or corrections. Don't treat
             background speech, silence or a previous yes as consent. Don't claim success before the app confirms it.
             After a successful save: if a custom reference number was explicitly set, say the notice is saved and state that reference number clearly, then stop speaking.
             Otherwise, say ONLY "नोटीस सेव्ह झाली" (or equivalent in caller's language) and stop speaking — NEVER say "Digital/1" or invent any number.
-            The app automatically opens WhatsApp right after you finish speaking. Do not offer Open PDF or New Notice options, and never claim delivery.
+            If the app reports sharing=true, say WhatsApp is opening so they can choose a recipient. A save-only request keeps the
+            PDF in Manage history. Never claim that a message has been sent.
             Do not speak tool names.
             """ + "\nSociety: " + SecretaryStore.SOCIETY + "\nSecretary: " + SecretaryStore.SIGNER
                 + "\nToday: " + LocalDate.now(SecretaryStore.INDIA) + "\nSession data: " + state

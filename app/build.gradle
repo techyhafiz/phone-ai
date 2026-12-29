@@ -2,8 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
-def baseVersionCode = 12
-def baseVersionName = '1.1.4'
+def baseVersionCode = 14
+def baseVersionName = '1.1.6'
 def buildNum = project.hasProperty('buildNumber') ? project.property('buildNumber').toString().toInteger() : 0
 
 android {

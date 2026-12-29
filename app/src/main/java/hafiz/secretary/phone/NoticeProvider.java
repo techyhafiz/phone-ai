@@ -4,23 +4,14 @@ import android.content.*;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.*;
-import android.os.storage.StorageManager;
 import android.provider.OpenableColumns;
 import java.io.*;
 import java.util.Arrays;
 
 /** Read-only, seekable PDF grant. The decrypted copy exists only in memory. */
 public final class NoticeProvider extends ContentProvider {
-    private Handler io;
+    private final java.util.concurrent.Semaphore readers=new java.util.concurrent.Semaphore(3);
     @Override public boolean onCreate() { return true; }
-    private synchronized Handler worker() {
-        if (io==null) {
-            HandlerThread thread=new HandlerThread("Notice PDF reader");
-            thread.start();
-            io=new Handler(thread.getLooper());
-        }
-        return io;
-    }
     static Uri uri(Context c,int n) {
         return uri(c,n,false);
     }
@@ -66,22 +57,27 @@ public final class NoticeProvider extends ContentProvider {
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode) throws FileNotFoundException {
         if (!"r".equals(mode)) throw new FileNotFoundException("Read only");
+        if (!readers.tryAcquire()) throw new FileNotFoundException("PDF is busy. Try again.");
         try {
             byte[] plain=NoticeVault.readPdf(file(uri));
             // Always return an unlinked regular seekable descriptor (no plaintext path remains on disk)
             // so strict viewers using mmap/pread (e.g., Google Drive PDF Viewer, WhatsApp) read cleanly.
             return export(plain);
         } catch (IOException | RuntimeException e) { throw new FileNotFoundException("PDF unavailable"); }
+        finally { readers.release(); }
     }
     // Share receivers can open and seek this regular descriptor after unlinking.
     private ParcelFileDescriptor export(byte[] plain) throws IOException {
         File tmp=null;
         try {
             tmp=File.createTempFile("notice-share-",".pdf",getContext().getCacheDir());
-            try (FileOutputStream out=new FileOutputStream(tmp)) { out.write(plain); }
-            ParcelFileDescriptor descriptor=ParcelFileDescriptor.open(tmp,ParcelFileDescriptor.MODE_READ_ONLY);
-            if (!tmp.delete()) { descriptor.close(); throw new IOException("Could not remove temporary export"); }
-            return descriptor;
+            try (FileOutputStream out=new FileOutputStream(tmp);
+                 ParcelFileDescriptor descriptor=ParcelFileDescriptor.open(tmp,ParcelFileDescriptor.MODE_READ_ONLY)) {
+                // Unlink the empty file first. A process death during writing can leave no named plaintext file.
+                if (!tmp.delete()) throw new IOException("Could not remove temporary export");
+                out.write(plain);
+                return ParcelFileDescriptor.dup(descriptor.getFileDescriptor());
+            }
         } finally {
             Arrays.fill(plain,(byte)0);
             if (tmp!=null && tmp.exists()) tmp.delete();

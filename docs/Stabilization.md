@@ -1,0 +1,39 @@
+# Phone AI 1.1.5 stabilization
+
+This report describes the 1.1.5 build. Version 1.1.6 replaces the Android signing prompt with a spoken signature choice. See [preview checks](Testing.md) for the current signing flow.
+
+The audit started from commit 67e3760, including the recent voice recovery, reference numbering, PDF export and background update changes. All 118 baseline tests passed. Two of those tests expected signed exports without phone verification. Another expected a save-only request to start sharing. The updated tests check the requested behavior at the editor, storage and Android intent boundaries.
+
+## Findings and acceptance criteria
+
+| Area | Failure found | Acceptance check |
+| --- | --- | --- |
+| Draft corrections | The editor renewed expired tool tickets. A delayed edit could overwrite a new correction while the caller was still speaking. | Each edit requires the current finalized speech or confirmed screen input. Stale, duplicate and ambiguous edits leave the draft intact. The Duplex replay checks a delayed wrong-time edit and replays a tool after 320 intervening calls on the same two mock connections. |
+| Approval and signing | Spoken consent bypassed Android authentication. A delayed review could complete during unfinished speech. | A signed export waits for the matching one-use Android challenge. A wrong callback, cancellation or missing lock produces zero PDFs and keeps the draft and serial available. Gemini guides the user while the app sends silence during the system challenge. The challenge has a 45-second limit. [Android biometric authentication](https://developer.android.com/identity/sign-in/biometric-auth) |
+| Save, share and restore | Save-only requested WhatsApp. PDF rendering held the lock needed to edit or switch the draft. | Save-only adds one original in Manage and opens zero share intents. Explicit sharing grants read access to the existing PDF and leaves recipient selection to the caller. A concurrent edit completes during rendering, retains the new text and leaves the serial free for retry. Copying or resuming a draft preserves issued originals. |
+| PDF protection | A process death during share preparation could leave a temporary plaintext PDF in the private cache. | The app opens a seekable read-only descriptor and unlinks the empty path before writing. The encrypted original remains available for Manage verification. A recipient can copy the visible handwritten signature from a public PDF. |
+| Voice and audio | Voice and transcription could receive different audio under pressure. A brief successful handshake reset the retry budget. Greeting audio could be lost during ringback. | Both setups complete before mic audio flows. The greeting starts after call audio is ready. Pressure drops audio from both streams, and dropping speech invalidates the turn. Transcription retries three times with 0.5, 1 and 2 second delays. Local tests cover quota fallback, 40 simulated phone interruptions and 2,000 blocked microphone submissions. |
+| Camera and handwriting | Slow visual tools could outlast the model's tool response window. Camera output could arrive after a different request opened. | Duplex receives an immediate pending receipt for visual tools. The app reports progress and retains only the active visual input. A late camera result cannot take over a newer view. OCR advances on failure or a truncated response and gives each model 120 seconds total, including any retry without the thinking options. [Gemini Live tool events](https://aistudio.google.com/docs/live-api/live-interactions#configuration) |
+| Manage and dialer | Manage loaded the whole library on the main thread. Obsolete contact and call-log queries could delay new results. | Manage loads the first 24 notices off the UI thread and offers further pages. New dialer refreshes cancel obsolete reads. Recents, favourites, contact save, number parsing, account choice and Android call actions retain regression coverage. |
+| Updates | A manual check could wait forever behind a background check. The updater checked the download hash without checking APK identity. A stale callback could release the wrong installer state. | Manual checks join active work and receive one terminal result. A real loopback HTTP test covers a valid download, a truncated download and an oversized response. Install checks the digest, package, newer version and existing signer set. The job stops when cancelled and leaves required confirmation to Android and the app's foreground screen. [Android package update consent](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int)) |
+| Build and diagnostics | The Android checks workflow declared its triggers twice. The device script expected three tests from a seven-test class. | Pull request checks build and run the existing emulator suite. Release checks include lint and verification of APK signing, package and version. Logs report operation states, model names, counts and failure categories. |
+
+The Manage and compact Secretary call screens were rendered locally. The history badges have readable labels, and the call keeps large Mute, लिहा, Speaker and hang-up controls. The connected call, lock prompt and camera preview still need a handset visual check.
+
+## Local verification
+
+- All 124 JVM and Robolectric tests passed with zero failures and zero skips. Android lint reported zero errors and 14 warnings.
+- The preview and instrumentation APKs built successfully. The preview uses package **hafiz.secretary.phone.preview**, version **1.1.5** and version code **13**. Its verified signing certificate matches the local 1.1.4 preview. The preview SHA-256 is **8438c6c9f935da5c62df16d66a442e375c4496510035b07e35606fbd5dc58c9b**.
+- Workflow YAML passed a duplicate-key check and the emulator script passed a shell syntax check. No Android handset or emulator was connected. The ten instrumentation tests compiled and remain unrun. The local build was kept in the workspace.
+
+## Live service probe
+
+The probe opened one Gemini Live Duplex 1 WebSocket and one Gemini Transcribe Live 1 WebSocket using the authorized test credential. Transcribe acknowledged setup in 0.51 seconds. Duplex returned an error during session creation. Its recorded status was unclassified, so the cause remains unresolved. A separate synthetic speech fixture request also failed. The probe sent zero audio frames and performed zero retries, tool actions, saves or shares. Offline replay tested these failure paths without opening more live connections.
+
+## Remaining release checks
+
+- Verify the primary and fallback models with the target Gemini account. Use one pair of connections for a Marathi notice, a Hindi correction, an ambiguous name, handwriting or a photo, an unsigned save and a separate share.
+- Check audible ringback, camera and microphone routing, rotation, fingerprint and screen-lock fallback, and an incoming non-spam call on a handset. Ringtone ducking depends on device and Android audio focus. Check both resuming from standby and reopening the saved draft after the session ends.
+- Open a sample PDF through the installed WhatsApp app and a document viewer. Check that Manage shows the correct badge and Verify PDF matches the original. Use a sample notice and stop before sending a message.
+- Run the instrumentation suite and an in-place signed update on an installation containing a signature, drafts and history. Android may require confirmation. The updater requires the same signing certificates. An intentional signing-key rotation needs a separate upgrade test.
+- Check provider and speech latency on the intended phone. Voice history searches and lists of parked drafts can still scan many records. A transcription that consistently supplies the wrong value can still require a human correction.

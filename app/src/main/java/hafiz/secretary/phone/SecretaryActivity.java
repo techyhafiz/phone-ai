@@ -56,15 +56,9 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     private final Runnable holdLimit=this::expired;
     private final Runnable clearListening=this::clearPendingListening;
     private static final java.util.regex.Pattern ASSISTANT_CUE_ECHO=java.util.regex.Pattern.compile(
-            "पिन बोलून सांगू नका|पिन बोलकर मत बताइए|keep your pin private|"
-            +"फोनवर बोट लावा|उंगली लगाइए|स्क्रीन लॉक वापरा|स्क्रीन लॉक इस्तेमाल|"
-            +"जमलं नाही तर रद्द करा|या नोटिशीवर तुमची सही लावू का|नोटिस पर हस्ताक्षर|"
-            +"फोटो वाचायला साधारण एक मिनिट|मी इथेच आहे फिर से|सही लावलेली नाही मसुदा ठेवला",
+            "सही लावायची आहे का|सही लावू का|क्या हस्ताक्षर लगाएँ|नोटिस पर हस्ताक्षर|"
+            +"should i sign this notice|^sign this notice$|फोटो वाचायला साधारण एक मिनिट",
             java.util.regex.Pattern.CASE_INSENSITIVE);
-    private SignatureCheck verification;
-    private boolean verificationStarted;
-    private int nextVerification=100;
-    private long lastHint;
     private PhotoPreview camera;
     private SensorManager sensors;
     private Consumer<JSONObject> pendingPhoto, pendingChoice;
@@ -307,6 +301,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (player!=null) player.release();
     }
     boolean paused() { return held; }
+    boolean callAudioRunning() { return running; }
     boolean waitingForCallAudio() { return connected && !running && !ended && !held; }
     void connected() {
         if (ended) return;
@@ -329,7 +324,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         startConnectedAudio();
     }
     private void startConnectedAudio() {
-        if (!waitingForCallAudio() || live==null || !live.readyForCallAudio()) return;
+        if (!visible || !waitingForCallAudio() || live==null || !live.readyForCallAudio()) return;
         endRingback();
         startAudio();
         if (running && session.correctionPending()) handler.post(this::showIssue);
@@ -342,6 +337,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             audio.start(live);
             audio.speaker(handsFree);
             running=true;
+            live.audioStarted();
             if (elapsedAt==0) elapsedAt=SystemClock.elapsedRealtime();
             SecretaryCallService.refresh();
             status("Listening");
@@ -388,7 +384,6 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             if (reviewer!=null) reviewer.reset();
             cutUntil=0;
             cancelHandoff();
-            if (verification!=null) verification.cancel();
             if (pendingChoice!=null) picked("");
             if (pendingPhoto!=null) cancelPhoto("Paused for a phone call.");
             actions.removeAllViews();
@@ -517,20 +512,27 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             if (now<cutUntil && now-quietAt<180) return;
             cutUntil=0;
         }
-        if (audio!=null && (running || announcing)) audio.output(pcm);
+        if (audio!=null && (running || announcing) && !audio.output(pcm)) {
+            Log.i("SecretaryFlow","playback_queue_full");
+            cutOldSpeech();
+            status("Listening · audio caught up");
+            if (live!=null && !held) live.cue("Playback fell behind. Speak one short sentence and wait. "
+                    +"If the caller asked to hear the full notice, show it and offer one section at a time.");
+        }
     }
     private void toggleMute() {
-        if (!running) return;
-        audio.muted=!audio.muted;
-        ((ImageView)mute.getChildAt(0)).setImageResource(audio.muted ? R.drawable.ic_live_mic : R.drawable.ic_mic_off);
-        ((TextView)mute.getChildAt(1)).setText(audio.muted ? "Unmute" : "Mute");
-        setControl(mute,audio.muted);
-        status.setText(audio.muted ? "Muted" : currentStatus);
+        if (ended || held) return;
+        wasMuted=!wasMuted;
+        if (audio!=null) audio.muted=wasMuted;
+        ((ImageView)mute.getChildAt(0)).setImageResource(wasMuted ? R.drawable.ic_live_mic : R.drawable.ic_mic_off);
+        ((TextView)mute.getChildAt(1)).setText(wasMuted ? "Unmute" : "Mute");
+        setControl(mute,wasMuted);
+        status.setText(wasMuted ? (running?"Muted":"Connecting · muted") : currentStatus);
     }
     private void toggleSpeaker() {
-        if (!running) return;
+        if (ended || held) return;
         handsFree=!handsFree;
-        audio.speaker(handsFree);
+        if (audio!=null) audio.speaker(handsFree);
         setControl(speaker,handsFree);
     }
     void failure(String message) {
@@ -569,7 +571,6 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         endRingback();
         operation++;
         running=false;
-        if (verification!=null) verification.cancel();
         unwatchPhone();
         if (held) silenceAssistant();
         SecretaryCallService.end(this);
@@ -585,14 +586,13 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         super.onStart();
         visible=true;
         if (ended || held) return;
-        if (audio!=null) audio.privateScreen=false;
         if (pendingPhoto!=null && session.waitingCamera && !cameraPermission) startPreview();
         if (shareId!=0) handler.post(shareReady);
+        if (waitingForCallAudio()) startWhenRingbackReady();
     }
     @Override protected void onResume() {
         super.onResume();
         onScreen=true;
-        if (verification!=null && !verificationStarted) handler.post(this::startSignaturePrompt);
         if (shareId!=0) handler.post(shareReady);
     }
     @Override protected void onPause() {
@@ -603,14 +603,8 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         visible=false;
         endRingback();
         stopPreview();
-        if (verification!=null && audio!=null) audio.privateScreen=true;
         if (isFinishing()) stop();
-        else startConnectedAudio();
         super.onStop();
-    }
-    @Override protected void onActivityResult(int request,int result,android.content.Intent data) {
-        if (verification!=null && verification.receive(request,result)) return;
-        super.onActivityResult(request,result,data);
     }
     @Override protected void onDestroy() { stop(); super.onDestroy(); }
     void minimizeToApp() {
@@ -620,8 +614,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
     }
     @Override public void onBackPressed() {
-        if (verification!=null) verification.cancel();
-        else if (wordEntry!=null) picked("");
+        if (wordEntry!=null) picked("");
         else if (ended || live==null) hangup();
         else minimizeToApp();
     }
@@ -758,7 +751,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     }
 
     boolean canExpectVoiceReply() {
-        return !ended && !held && running && verification==null && !saving && !approving
+        return !ended && !held && running && !saving && !approving
                 && shareId==0 && pendingChoice==null && pendingPhoto==null && session.processing==0
                 && (audio==null || !audio.muted);
     }
@@ -776,17 +769,25 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         }
     }
     private void clearPendingListening() {
-        if (!ended && session!=null) session.clearListening();
+        if (ended || session==null) return;
+        if (pendingMeaningfulSpeech) session.gap();
+        else session.clearListening();
+        pendingMeaningfulSpeech=false;
     }
+    private boolean pendingMeaningfulSpeech;
     void interimDone() {
         handler.removeCallbacks(clearListening);
-        clearPendingListening();
+        pendingMeaningfulSpeech=false;
+        if (!ended && session!=null) session.clearListening();
     }
     void interim() { interim(""); }
     void interim(String partial) {
-        if (verification!=null || held || ended) return;
+        if (held || ended) return;
         long now=SystemClock.elapsedRealtime();
         if (!partial.isEmpty() && isAssistantEcho(partial,now)) return;
+        boolean filler=partial.trim().matches("(?i)(?:अं|हं|हूँ|अह|um+|uh+|hmm+)[.!?।]*");
+        if (approving && filler) return;
+        pendingMeaningfulSpeech|=!partial.trim().isEmpty() && !filler;
         if (!session.draft.isEmpty() && (NoticeSession.correcting(partial) || NoticeSession.explicitIssue(partial))
                 && audio!=null && audio.speaking()) cutOldSpeech();
         session.interim();
@@ -820,6 +821,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (spoken.isEmpty()) return false;
         String heard=echoKey(comparable);
         if (heard.length()>=10 && (" "+spoken+" ").contains(" "+heard+" ")) return true;
+        if (NoticeSession.correcting(text) || NoticeSession.explicitIssue(text)) return false;
         String[] words=heard.split(" ");
         if (words.length>=3) {
             int matched=0;
@@ -831,6 +833,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     void transcript(String text) {
         if (ended || held) return;
         handler.removeCallbacks(clearListening);
+        pendingMeaningfulSpeech=false;
         long now=SystemClock.elapsedRealtime();
         String comparable=speechForComparison(text);
         boolean echo=isAssistantEcho(text,now);
@@ -840,17 +843,13 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         lastFinalSpeechAt=now;
         if (live!=null && canExpectVoiceReply()) live.noteUserSpeech();
         guide.heard(text);
-        if (verification!=null) {
-            if (!NoticeSession.cancelsVerification(text) && !NoticeSession.correcting(text)) return;
-            verification.cancel();
-        }
-        if (currentStatus.startsWith("आता ‘लिहिलं’") || currentStatus.equals("Draft retained")) {
+        if (currentStatus.startsWith("आता ‘लिहिलं’")) {
             actions.removeAllViews();
             status("Listening");
         }
         // Revoke a pending export before interpreting a correction, since persisting the
         // correction may briefly wait on the same storage lock as the PDF writer.
-        if ((saving || shareId!=0) && (NoticeSession.correcting(text) || NoticeSession.cancelsVerification(text)))
+        if ((saving || shareId!=0) && (NoticeSession.correcting(text) || NoticeSession.cancelsExport(text)))
             cancelHandoff();
         boolean requestedSignature=session.approved();
         int previous=session.revision;
@@ -884,7 +883,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         driveVoiceWorkflow();
     }
     private void driveVoiceWorkflow() {
-        if (live==null || !visible || held || ended || verification!=null || saving || approving || shareId!=0) return;
+        if (live==null || !visible || held || ended || saving || approving || shareId!=0) return;
         if (pendingChoice!=null || pendingPhoto!=null || session.processing!=0) return;
         JSONObject context=session.read();
         String ticket=context.optString("ticket");
@@ -914,20 +913,18 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         else if (result.has("draft")) live.cue(lang+"State ONLY the date, time, venue or amount in one brief line. Do NOT read the full notice. Ask whether to save or send.");
         else if (result.has("saved")) {
             String ref=result.optString("reference","").trim();
-            if (ref.isEmpty()) live.cue(lang
-                    + "The PDF was saved. Say ONLY that the notice is saved, then stop. Do NOT mention any Digital number or buttons. The app will open WhatsApp automatically right after you finish.");
-            else live.cue(lang
-                    + "The PDF was saved with reference " + ref
-                    + ". Say ONLY that the notice is saved and state " + ref
-                    + " clearly, then stop. Do not mention buttons. The app will open WhatsApp automatically right after you finish.");
+            live.cue(lang+result.optString("instruction")
+                    +(ref.isEmpty()?" Do not read out a reference number.":" Reference: "+ref+".")
+                    +(result.optBoolean("sharing")?" Tell the caller that WhatsApp is opening.":"")
+                    +" Then stop speaking.");
         }
-        else if (result.has("error") && !result.has("verification")) {
+        else if (result.has("error")) {
             if (session.correctionPending()) showIssue();
             else live.cue(lang+"The app could not complete the request. "+result.optString("error"));
         }
     }
     private void applyMissedTime(int revision) {
-        if (ended || held || !visible || session.revision!=revision || session.listening || session.verifying
+        if (ended || held || !visible || session.revision!=revision || session.listening
                 || saving || shareId!=0 || pendingChoice!=null || pendingPhoto!=null || session.processing!=0) return;
         String[] edit=session.checks.exactTimeEdit(session.draft,session.words);
         if (edit==null) return;
@@ -967,7 +964,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (reviewer!=null && !session.draft.isEmpty()) handler.postDelayed(prepareReview,220);
     }
     private void reviewResult(DraftReview.Result result) {
-        if (ended || held || result.pass() || result.unavailable()) return;
+        if (ended || held || result.pass() || result.unavailable() || result.cancelled()) return;
         session.flagReview(result.reason(),result.choices()?result.expected:"",result.choices()?result.actual:"",result.field);
         cutOldSpeech();
         showIssue();
@@ -987,15 +984,13 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         }
     }
     void transcriptionGap() {
-        if (verification!=null) verification.cancel();
         session.gap();
-        cancelHandoff();
+        if (shareId==0) cancelHandoff();
     }
     void connectionChanged() {
-        if (verification!=null) verification.cancel();
         interrupted();
-        // Keep an already-saved PDF handoff open across transient voice reconnects.
-        if (shareId==0) session.revoke();
+        session.gap();
+        if (shareId==0) cancelHandoff();
         if (wordEntry!=null) {
             pendingChoice=ignored -> {};
             directWord=true;
@@ -1023,23 +1018,12 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             done.accept(problem("Ask the caller to return to Secretary using the call notification first."));
             return;
         }
-        if (verification!=null) {
-            if (name.equals("read_context")) done.accept(session.read());
-            else done.accept(obj("pending",true,"instruction",verificationStarted ?
-                    "Android has the prompt open. Wait for its result. No PDF has been saved."
-                    :"Waiting for the Secretary screen to open. Do not announce a verification prompt yet."));
-            return;
-        }
         if (approving && !name.equals("read_context")) {
             done.accept(obj("pending",true,"instruction","Draft review is running. Wait quietly for the result."));
             return;
         }
-        if (name.equals("read_context") && (session.listening || session.words.isEmpty())) {
+        if (name.equals("read_context") && session.listening) {
             handler.postDelayed(() -> { if (!ended) done.accept(session.read()); },550);
-            return;
-        }
-        if (name.equals("write_notice") && live!=null && (session.listening || session.words.isEmpty() || session.editedCurrentUtterance())) {
-            waitAndWriteNotice(args,done,0);
             return;
         }
         if (saving || shareId!=0) {
@@ -1140,7 +1124,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 if (newDraft()) done.accept(obj("started",true,"instruction","Ask for the new notice details. The former draft is available in Manage."));
                 else done.accept(problem("Could not start a new draft. The working draft is kept."));
             }
-            case "write_notice", "undo" -> applyNoticeTool(name,args,done,false);
+            case "write_notice", "undo" -> applyNoticeTool(name,args,done);
             case "review_details" -> {
                 String error=session.review(args);
                 if (!error.isEmpty()) { done.accept(problem(error)); return; }
@@ -1152,11 +1136,12 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             case "approve" -> {
                 // When the draft is already visible and has zero factual discrepancies,
                 // honor the caller's explicit save/send command without forcing a re-read.
-                if (session.needsReview() && session.finalCheck().isEmpty() && NoticeSession.explicitIssue(session.words))
+                if (session.check(args).isEmpty() && session.needsReview() && session.finalCheck().isEmpty()
+                        && NoticeSession.explicitIssue(session.words))
                     session.acknowledgeVisibleDraft();
                 String error=session.approvalError(args);
                 if (!error.isEmpty()) {
-                    Log.i("SecretaryFlow","tool_approve_rejected err="+error);
+                    Log.i("SecretaryFlow","tool_approve_rejected");
                     if (session.approved()) done.accept(obj("error",error,"approved",true,
                             "instruction","The draft is already approved and the signature question was already asked. Do not repeat; wait silently for yes or no."));
                     else done.accept(problem(error));
@@ -1173,12 +1158,11 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                     reviewer.require(session,this::reviewResult,r -> {
                         approving=false;
                         if (ended) return;
-                        if (held || !visible || attempt!=operation || revision!=session.revision || speech!=session.speechNumber()) {
+                        if (held || !visible || r.cancelled() || session.listening || attempt!=operation
+                                || revision!=session.revision || speech!=session.speechNumber()) {
                             Log.i("SecretaryFlow","tool_approve_stale");
                             done.accept(problem("No PDF was saved. Check the current draft and wait for a save or send request.")); return;
                         }
-                        // A stray interim during the async review does not invalidate the unchanged utterance.
-                        session.clearListening();
                         JSONObject fresh=obj("ticket",session.read().optString("ticket"),"language",args.optString("language",guide.language()));
                         if (!session.approvalError(fresh).isEmpty()) {
                             Log.i("SecretaryFlow","tool_approve_expired");
@@ -1204,24 +1188,14 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             case "finish" -> {
                 String error=session.authorizeSignature(args);
                 if (!error.isEmpty()) {
-                    Log.i("SecretaryFlow","tool_finish_rejected err="+error);
+                    Log.i("SecretaryFlow","tool_finish_rejected");
                     done.accept(problem(error));
                 } else save("yes".equals(args.optString("sign")),done);
             }
             case "set_reference" -> {
-                JSONObject effective=args;
-                if (live!=null && !session.approved() && !session.listening) {
-                    String currentTicket=session.read().optString("ticket");
-                    if (!currentTicket.isEmpty() && !currentTicket.equals(args.optString("ticket"))) {
-                        try {
-                            effective=new JSONObject(args.toString());
-                            effective.put("ticket",currentTicket);
-                        } catch (JSONException ignored) {}
-                    }
-                }
-                String error=session.setReference(effective);
+                String error=session.setReference(args);
                 if (!error.isEmpty()) {
-                    Log.i("SecretaryFlow","set_reference_rejected err="+error);
+                    Log.i("SecretaryFlow","set_reference_rejected");
                     done.accept(problem(error));
                     return;
                 }
@@ -1234,7 +1208,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             case "share_saved" -> {
                 int n=args.optInt("number",-1);
                 if (!session.check(args).isEmpty() || !session.canResend(n)) {
-                    done.accept(problem("Read current transcript, retrieve the matching record and confirm sharing first.")); return;
+                    done.accept(problem("Find the matching saved PDF and confirm which original to share. Ask for the latest PDF, its Digital number, or a separate request to share that saved notice.")); return;
                 }
                 session.invalidate();
                 handoff(n,SecretaryStore.record(this,n).optString("reference","").trim());
@@ -1252,7 +1226,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         askSignature(done);
     }
     private void askNewDraft() {
-        if (saving || verification!=null || shareId!=0 || pendingChoice!=null || pendingPhoto!=null || held || ended) return;
+        if (saving || shareId!=0 || pendingChoice!=null || pendingPhoto!=null || held || ended) return;
         if (session.draft.isEmpty()) { newDraft(); return; }
         new android.app.AlertDialog.Builder(this).setTitle("नवीन नोटीस सुरू करायची?")
                 .setMessage("सध्याचा मसुदा Manage मधून पुन्हा उघडता येईल.")
@@ -1261,7 +1235,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 }).show();
     }
     private boolean newDraft() {
-        if (ended || held || saving || verification!=null || shareId!=0 || pendingChoice!=null || pendingPhoto!=null)
+        if (ended || held || saving || shareId!=0 || pendingChoice!=null || pendingPhoto!=null)
             return false;
         if (!session.draft.isEmpty() && !SecretaryStore.switchDraft(this,null,null)) {
             toast("नवीन नोटीस सुरू झाली नाही · मसुदा ठेवला");
@@ -1276,44 +1250,14 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         home();
         return true;
     }
-    private void waitAndWriteNotice(JSONObject args,Consumer<JSONObject> done,int attempt) {
-        if (ended) return;
-        if (held || !visible || saving || approving || shareId!=0 || pendingChoice!=null || pendingPhoto!=null) {
-            done.accept(obj("error","Busy or paused.","draft_updated",false,"current_draft",session.draft,
-                    "instruction","FAILED: The notice on screen was NOT updated. Do NOT say it is done."));
-            return;
-        }
-        boolean waiting=session.listening || session.words.isEmpty() || session.editedCurrentUtterance();
-        if (waiting && attempt<6) {
-            handler.postDelayed(() -> waitAndWriteNotice(args,done,attempt+1),150);
-            return;
-        }
-        boolean allowDirect=session.listening || session.words.isEmpty() || session.editedCurrentUtterance();
-        if (session.listening) session.clearListening();
-        applyNoticeTool("write_notice",args,done,allowDirect);
-    }
-    private void applyNoticeTool(String name,JSONObject args,Consumer<JSONObject> done,boolean allowDirect) {
+    private void applyNoticeTool(String name,JSONObject args,Consumer<JSONObject> done) {
         String before=session.draft;
-        JSONObject effective=args;
-        // On live calls, if the voice model invoked write_notice directly after the user spoke without
-        // a separate read_context round-trip (or with a stale ticket), refresh the current ticket so
-        // legitimate spoken edits are never silently dropped while the assistant says "done".
-        if (name.equals("write_notice") && live!=null && !session.approved() && !session.listening) {
-            String currentTicket=session.read().optString("ticket");
-            if (!currentTicket.isEmpty() && !currentTicket.equals(args.optString("ticket"))) {
-                try {
-                    effective=new JSONObject(args.toString());
-                    effective.put("ticket",currentTicket);
-                } catch (JSONException ignored) {}
-            }
-        }
-        String error=name.equals("write_notice") ? session.change(effective,false,allowDirect) : session.change(effective,true);
+        String error=session.change(args,name.equals("undo"));
         if (!error.isEmpty()) {
-            Log.i("SecretaryFlow","write_notice_rejected tool="+name+" err="+error);
+            Log.i("SecretaryFlow","write_notice_rejected tool="+name);
             if (session.checks.alternatives!=null) showIssue();
-            String freshTicket=session.read().optString("ticket");
-            done.accept(obj("error",error,"draft_updated",false,"current_draft",session.draft,"ticket",freshTicket,
-                    "instruction","FAILED: The notice on screen was NOT updated. Do NOT tell the caller it is done or updated. Immediately retry write_notice using the exact current_draft and ticket above, or ask the caller to clarify."));
+            done.accept(obj("error",error,"draft_updated",false,"instruction",
+                    "The draft did not change. Read the new context before deciding whether a new edit is authorized."));
             return;
         }
         Log.i("SecretaryFlow","write_notice_ok tool="+name+" len="+session.draft.length());
@@ -1335,15 +1279,19 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     private void askSignature(Consumer<JSONObject> done) {
         home();
         boolean canSign=signatureAvailable();
-        status(canSign ? guide.text(Cue.ASK_SIGN) : guide.text(Cue.NO_SIGN));
+        String question=guide.text(Cue.ASK_SIGN);
+        status(canSign ? question : guide.text(Cue.NO_SIGN));
         actions.removeAllViews();
         Log.i("SecretaryFlow","ask_signature canSign="+canSign+" share="+session.share);
-        done.accept(obj("approved",true,"ask",canSign ? "Ask briefly in one short sentence whether to sign this notice. Wait quietly for yes or no."
+        done.accept(obj("approved",true,"ask",canSign ? "Ask \""+question+"\" and wait for yes or no."
                 : "No signature is saved in Manage yet. Tell them briefly and ask whether to save unsigned (say 'सहीशिवाय सेव्ह करा', 'बिना सही सेव करो', or 'save without a signature'). Otherwise keep the draft."));
     }
+    private boolean signatureAvailable() { return SecretaryStore.ink(this).isFile() && !SecretaryStore.legacyInk(this).exists(); }
+
     private void save(boolean sign,Consumer<JSONObject> done) {
-        if (held || !visible || saving || verification!=null || !session.approved() || ended || !consistent()) {
-            Log.i("SecretaryFlow","save_blocked held="+held+" vis="+visible+" saving="+saving+" ver="+(verification!=null)+" app="+session.approved()+" cons="+consistent());
+        if (ended || held || !visible || saving || !session.approved() || isFinishing()
+                || PhoneService.current()!=null || !consistent()) {
+            Log.i("SecretaryFlow","save_blocked held="+held+" vis="+visible+" saving="+saving+" app="+session.approved());
             done.accept(problem("Approval is no longer current. Check the draft first."));
             return;
         }
@@ -1354,52 +1302,24 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             done.accept(problem("Signature missing. Ask the caller to add one in Manage or approve an unsigned copy."));
             return;
         }
-        int op=++operation;
-        cutOldSpeech();
-        actions.removeAllViews();
         String text=session.draft;
-        String ref=session.reference;
-        boolean whatsapp=session.share || NoticeSession.sendRequest(session.words) || NoticeSession.signatureSendRequest(session.words);
-        long ink=sign ? SecretaryStore.inkVersion() : 0;
-        Log.i("SecretaryFlow","save_begin sign="+sign+" whatsapp="+whatsapp+" hasRef="+!ref.isEmpty());
-        session.revoke();
-        // Sign and save directly without requiring a PIN lock or biometric prompt.
-        persist(op,text,sign,ref,whatsapp,ink,done);
-    }
-
-    private boolean signatureAvailable() { return SecretaryStore.ink(this).isFile() && !SecretaryStore.legacyInk(this).exists(); }
-    private void startSignaturePrompt() {
-        if (ended || held || !onScreen || verification==null || verificationStarted) return;
-        SignatureCheck check=verification;
-        boolean launched=check.start(guide.text(Cue.TITLE),guide.text(Cue.CHECK));
-        if (verification!=check || !launched) return;
-        verificationStarted=true;
-        detail(guide.text(Cue.CHECK));
-        say(Cue.CHECK);
-        lastHint=SystemClock.elapsedRealtime();
-        handler.postDelayed(verificationReminder,14000);
-    }
-    private final Runnable verificationTimeout=() -> { if (verification!=null) verification.timeout(); };
-    private final Runnable verificationReminder=this::verificationHelp;
-    private void verificationHelp() {
-        if (ended || verification==null || !verificationStarted || SystemClock.elapsedRealtime()-lastHint<5500) return;
-        if (audio!=null && audio.speaking()) return;
-        lastHint=SystemClock.elapsedRealtime();
-        say(Cue.HELP);
-    }
-    private void say(Cue cue) {
-        if (live!=null && !held && !ended) live.cue("Speak once now in "+guide.languageName()+":\n"+guide.text(cue));
-    }
-    private void persist(int op,String text,boolean sign,String ref,boolean whatsapp,long ink,Consumer<JSONObject> done) {
-        if (!consistent() || !text.equals(session.draft) || !text.equals(SecretaryStore.draft(this))) {
-            Log.i("SecretaryFlow","persist_blocked cons="+consistent()+" matchSession="+text.equals(session.draft));
-            done.accept(problem("Draft changed or verification incomplete. Keep the draft.")); return;
+        if (!text.equals(SecretaryStore.draft(this))) {
+            session.revoke();
+            done.accept(problem("The draft changed. Ask the caller to check the current draft."));
+            return;
         }
+        int op=++operation;
+        actions.removeAllViews();
+        String cleanRef=session.reference.trim();
+        boolean whatsapp=session.share && !NoticeSession.saveOnlyRequest(session.words)
+                || NoticeSession.sendRequest(session.words) || NoticeSession.signatureSendRequest(session.words);
+        long ink=sign ? SecretaryStore.inkVersion() : 0;
+        Log.i("SecretaryFlow","save_begin sign="+sign+" whatsapp="+whatsapp+" hasRef="+!cleanRef.isEmpty());
+        session.consumeApproval();
         saving=true;
         cutOldSpeech();
         status("Saving…");
         int savedRevision=session.revision;
-        String cleanRef=ref == null ? "" : ref.trim();
         SecretaryStore.STORAGE_IO.execute(() -> {
             try {
                 int n=SecretaryStore.save(getApplicationContext(),text,sign,cleanRef,
@@ -1411,22 +1331,21 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                     cutUntil=0;
                     boolean newerDraft=session.revision!=savedRevision;
                     if (!newerDraft) session.saved();
-                    // Always auto-open WhatsApp after the assistant finishes announcing save completion.
-                    boolean send=op==operation;
+                    boolean send=whatsapp && op==operation;
                     Log.i("SecretaryFlow","persist_saved id="+n+" sign="+sign+" send="+send+" hasRef="+!cleanRef.isEmpty());
                     if (newerDraft) {
                         home();
                         status((cleanRef.isEmpty() ? "Saved" : "Saved · "+cleanRef)+" · नवीन बदल मसुद्यात");
                     } else savedNotice(n,cleanRef);
-                    String instruction=cleanRef.isEmpty()
-                            ? "The PDF was saved. Say ONLY that it is saved in one short phrase, then stop. Do NOT mention Digital/"+n+" or any number. The app will open WhatsApp right after you finish speaking."
-                            : "The PDF was saved with reference "+cleanRef+". Say ONLY that it is saved and state "+cleanRef+" clearly, then stop. The app will open WhatsApp right after you finish speaking.";
+                    String instruction="The PDF was saved. Say that it is saved briefly."
+                            +(cleanRef.isEmpty()?"":" Read the supplied reference exactly once.")
+                            +(send?" The app will handle the requested share.":"");
                     done.accept(obj("saved","Digital/"+n,"reference",cleanRef,"signed",sign,"sharing",send,"instruction",instruction));
                     if (send) handoff(n,cleanRef);
                 });
             } catch (Exception e) {
                 String reason=e instanceof SecretaryStore.SaveFailure ? e.getMessage() : "The phone could not write the notice.";
-                Log.i("SecretaryFlow","persist_error type="+e.getClass().getSimpleName()+" msg="+reason);
+                Log.i("SecretaryFlow","persist_error type="+e.getClass().getSimpleName());
                 runOnUiThread(() -> {
                     if (ended) return;
                     saving=false;
@@ -1504,7 +1423,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         detail(cleanRef.isEmpty() ? guide.text(Cue.SAVED_NOTICE) : guide.text(Cue.SAVED_NOTICE)+"\n"+cleanRef);
     }
     private void requestWord() {
-        if (ended || held || verification!=null) return;
+        if (ended || held) return;
         if (wordEntry!=null) { picked(""); return; }
         if (saving || shareId!=0 || pendingPhoto!=null) {
             toast("आधी चालू काम पूर्ण करा किंवा रद्द करा.");
@@ -1610,11 +1529,15 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         ring.addView(shutter,new FrameLayout.LayoutParams(dp(60),dp(60),Gravity.CENTER));
         ring.setFocusable(true);
         ring.setOnClickListener(v -> {
-            if (camera==null) return;
+            PhotoPreview preview=camera;
+            if (preview==null || !preview.capture()) {
+                toast("Camera is opening. Try again in a moment.");
+                return;
+            }
+            if (camera!=preview) return;
             ring.setEnabled(false);
             ring.setAlpha(0.5f);
             status("Capturing…");
-            camera.capture();
         });
         actions.addView(ring,margin(74,74,16,8));
     }
@@ -1625,14 +1548,20 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             detail(guide.text(Cue.MOVE_AWAY));
             addCameraCancel();
         } else {
-            camera=new PhotoPreview(this,this::captured);
+            int generation=++previewGeneration;
+            camera=new PhotoPreview(this,jpeg -> capturedFromPreview(generation,jpeg));
             show(camera);
             addCameraCancel();
             addCameraShutter();
             actions.addView(new View(this),margin(56,56,16,12));
         }
     }
-    private void stopPreview() { if (camera!=null) { camera.close(); camera=null; } }
+    private void stopPreview() {
+        if (camera==null) return;
+        previewGeneration++;
+        camera.close();
+        camera=null;
+    }
     private void cancelPhoto(String why) {
         if (live!=null) live.cancelPhoto();
         session.processing=0;
@@ -1646,8 +1575,12 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (result!=null) result.accept(problem(why));
     }
     private boolean photoDelayed;
+    private int previewGeneration;
+    void capturedFromPreview(int generation,byte[] jpeg) {
+        if (generation==previewGeneration) captured(jpeg);
+    }
     private void captured(byte[] jpeg) {
-        if (pendingPhoto==null || ended) return;
+        if (pendingPhoto==null || ended || held) return;
         if (jpeg==null) { cancelPhoto("Could not capture photo. Offer another attempt."); return; }
         if (live==null) { cancelPhoto("Voice connection unavailable."); return; }
         Log.i("SecretaryFlow","photo_captured bytes="+jpeg.length);

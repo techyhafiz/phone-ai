@@ -8,7 +8,7 @@ import java.lang.ref.WeakReference;
 /** One visible foreground session. Never redial or enable the mic on process restart. */
 public final class SecretaryCallService extends Service {
     private static final String CHANNEL="secretary-call", END="end";
-    private static WeakReference<SecretaryActivity> owner=new WeakReference<>(null);
+    private static volatile WeakReference<SecretaryActivity> owner=new WeakReference<>(null);
     private static SecretaryCallService active;
     static boolean ongoing() { return owner.get()!=null; }
     static boolean paused() {
