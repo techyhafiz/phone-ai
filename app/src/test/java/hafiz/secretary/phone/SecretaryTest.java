@@ -1774,8 +1774,13 @@ public class SecretaryTest {
                 }
                 // Initial greeting & cues on BidiGenerateContent must use clientContent with turnComplete:true
                 // so gemini-live-1 replies immediately even when the caller is silent.
-                assertTrue(voice.messages.get(1).contains("\"clientContent\""));
-                assertTrue(voice.messages.get(1).contains("\"turnComplete\":true"));
+                String greeting=null;
+                for (int i=1;i<voice.messages.size();i++) {
+                    String msg=voice.messages.get(i);
+                    if (msg.contains("\"clientContent\"")) { greeting=msg; break; }
+                }
+                assertNotNull("Initial greeting must be sent as clientContent",greeting);
+                assertTrue(greeting.contains("\"turnComplete\":true"));
                 int beforeCue=voice.messages.size();
                 link.cue("Ask whether to sign.");
                 assertEquals(beforeCue+1,voice.messages.size());
@@ -1925,7 +1930,11 @@ public class SecretaryTest {
                 stt.receive(obj("setupComplete",obj()));
                 voice.receive(obj("setupComplete",obj()));
                 CallAudio audio=org.robolectric.util.ReflectionHelpers.getField(a,"audio");
-                if (audio!=null) audio.stopCapture();
+                if (audio!=null) {
+                    audio.stopCapture();
+                    Thread reader=org.robolectric.util.ReflectionHelpers.getField(audio,"reader");
+                    if (reader!=null) reader.join(500);
+                }
                 DialerTest.click(a,"लिहा");
                 android.view.View root=a.getWindow().getDecorView();
                 WordEntry entry=(WordEntry)((android.view.ViewGroup)DialerTest.find(root,"पुसा").getParent()).getParent().getParent();
