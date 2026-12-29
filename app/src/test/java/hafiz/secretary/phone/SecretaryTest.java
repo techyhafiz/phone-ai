@@ -1815,12 +1815,21 @@ public class SecretaryTest {
     }
 
     @Test public void hindiReplacementKeepsTheVenueFreeOfTheCommandWords() {
-        assertTrue(SecretaryStore.draft(app,"बैठक 4:00 PM · Lotus Hall"));
+        String initial="बैठक 4:00 PM · Cedar Hall";
+        String confirmed="बैठक 4:00 PM · Lotus Hall";
+        NoticeChecks checks=new NoticeChecks();
+        assertTrue(checks.listen("Change venue to Lotus Hall",initial,true));
+        assertEquals("",checks.check(confirmed,false,initial));
+        checks=checks.applied(initial,confirmed,"Change venue to Lotus Hall");
+        assertTrue(SecretaryStore.draft(app,confirmed,checks.json().toString()));
         NoticeSession session=new NoticeSession(app);
         session.heard("Lotus Hall की जगह Lotus Room लिखिए।");
         assertEquals("",session.change(obj("ticket",session.read().optString("ticket"),
                 "old","Lotus Hall","replacement","Lotus Room"),false));
         assertEquals("बैठक 4:00 PM · Lotus Room",session.draft);
+        session.heard("Undo the last change.");
+        assertEquals("",session.change(obj("ticket",session.read().optString("ticket")),true));
+        assertEquals(confirmed,session.draft);
         assertNull(SpokenEdit.from("बैठक की जगह Lotus Room रखो।"));
     }
 

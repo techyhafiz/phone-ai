@@ -174,8 +174,8 @@ final class NoticeChecks {
             if (numeric.find()) for (String kind:new String[]{"amount","flat"}) if (spoken.containsKey(kind))
                 add(spoken,kind,numeric.group(1).replaceAll("[,-]",""));
         }
+        SpokenEdit substitution=editing?SpokenEdit.from(words):null;
         if (editing) {
-            SpokenEdit substitution=SpokenEdit.from(words);
             Matcher label=LABEL.matcher(substitution==null?s:normal(substitution.old()));
             if (label.find()) {
                 String kind=label.group().matches("^(?:नाव|नाम|name).*")?"name":"venue";
@@ -227,6 +227,18 @@ final class NoticeChecks {
             } else replaced.remove(kind);
             if (alternatives!=null && field.equals(kind)) alternatives=null;
             changed=true;
+        }
+        SpokenEdit.Match literal=substitution==null?null:substitution.in(draft);
+        if (literal!=null && !literal.ambiguous()) {
+            for (String kind:new String[]{"name","venue"}) {
+                String confirmed=expected.get(kind);
+                if (confirmed==null) continue;
+                SpokenEdit.Match update=substitution.in(confirmed);
+                if (update==null || update.ambiguous()) continue;
+                pending.put(kind,normal(update.updated()));
+                replaced.put(kind,confirmed);
+                changed=true;
+            }
         }
         if (changed || explicit && spoken.isEmpty()) {
             instruction=words;

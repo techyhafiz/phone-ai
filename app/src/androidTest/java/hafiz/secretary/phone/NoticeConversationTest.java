@@ -123,7 +123,12 @@ public class NoticeConversationTest {
             assertFalse(edit(activity,hall,"Wrong Room").optBoolean("draft_updated"));
             assertEquals(draft,body(activity));
         });
-        turn(substitute(hall,room),activity -> {
+        String venueEdit=wording==1?"Change the venue to "+room+".":substitute(hall,room);
+        turn(venueEdit,activity -> {
+            if (wording==1) {
+                JSONObject result=edit(activity,hall,room);
+                assertTrue(result.toString(),result.optBoolean("draft_updated"));
+            }
             assertEquals(moved,body(activity));
             assertFalse(tool(activity,"write_notice",obj("ticket",showTicket[0],"old",room,"replacement","Wrong Room"))
                     .optBoolean("draft_updated"));
