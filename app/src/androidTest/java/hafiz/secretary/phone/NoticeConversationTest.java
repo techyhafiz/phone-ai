@@ -17,7 +17,9 @@ import java.util.List;
 import java.util.function.Consumer;
 import okhttp3.OkHttpClient;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.AfterClass;
+import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -30,9 +32,9 @@ public class NoticeConversationTest {
             "Gardening", "Accounts", "Festival", "Solar", "Fire Drill"};
     private static final String[] LOCATIONS={"Lotus", "Cedar", "Amber", "Rose", "Pearl",
             "Sapphire", "River", "Silver", "Pine", "Maple"};
-    private static ActivityScenario<SecretaryActivity> screen;
     private static ActivityLifecycleCallback inject;
     private static Context app;
+    private ActivityScenario<SecretaryActivity> screen;
     private final String topic;
     private final String location;
     private final int locale;
@@ -55,11 +57,10 @@ public class NoticeConversationTest {
         this.locale=locale;
         this.wording=wording;
     }
-    @BeforeClass public static void openSecretaryOnEmulator() {
+    @BeforeClass public static void configureEmulator() {
         assertTrue("Use a disposable Android emulator",Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish"));
         var instrumentation=getInstrumentation();
         app=instrumentation.getTargetContext();
-        assertTrue(SecretaryStore.draft(app,""));
         inject=(activity,stage) -> {
             if (stage==Stage.PRE_ON_CREATE && activity instanceof SecretaryActivity secretary) {
                 var link=new LiveLink(secretary,"offline-conversation-test",new OkHttpClient.Builder(),(request,listener) -> {
@@ -73,10 +74,15 @@ public class NoticeConversationTest {
             }
         };
         instrumentation.runOnMainSync(() -> ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(inject));
+    }
+    @Before public void openSecretary() {
+        assertTrue(SecretaryStore.draft(app,""));
         screen=ActivityScenario.launch(SecretaryActivity.class);
     }
-    @AfterClass public static void closeSecretary() {
+    @After public void closeSecretary() {
         if (screen!=null) screen.close();
+    }
+    @AfterClass public static void removeOfflineLinkInjection() {
         if (inject!=null) getInstrumentation().runOnMainSync(
                 () -> ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(inject));
     }
@@ -171,10 +177,14 @@ public class NoticeConversationTest {
     }
 
     private void turn(String caller,Consumer<SecretaryActivity> verify) {
-        screen.onActivity(activity -> {
-            activity.transcript(caller);
-            verify.accept(activity);
-        });
+        try {
+            screen.onActivity(activity -> {
+                activity.transcript(caller);
+                verify.accept(activity);
+            });
+        } catch (AssertionError | RuntimeException failure) {
+            throw new AssertionError("Caller turn "+(turns+1)+". "+caller,failure);
+        }
         turns++;
     }
     private String localized(String mr,String hi,String en) {

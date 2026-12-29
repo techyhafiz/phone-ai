@@ -67,7 +67,7 @@ final class SigningGuide {
     private record LanguageRequest(String language, int start, int end) {}
     private static Pattern speechRequest(String aliases) {
         String language="(?:"+aliases+")";
-        String englishAction="(?:(?:speak|talk|reply|respond|answer|explain)(?:\\s+to me)?(?:\\s+in)?|switch to)";
+        String englishAction="(?:(?:speak|talk|reply|respond|answer|explain)(?:\\s+to me)?(?:\\s+in)?|switch to|tell me in)";
         String localAction="(?:बोलिए|बोलिये|बोलो|बोला|बोल|सांगा|समझाइए|समझाओ|समझा|बताओ|बताइए|बात करें|बात करो|bolo|boliye)";
         return Pattern.compile("(?<![\\p{L}\\p{M}])(?:"+englishAction+"\\s+"+language
                 +"|"+language+"(?:\\s*(?:मध्ये|मधे|में|मे|mein|me|madhe))?\\s+"+localAction
@@ -84,7 +84,7 @@ final class SigningGuide {
         return previous;
     }
     private static LanguageRequest request(String words) {
-        if (words==null || words.isBlank() || SpokenEdit.from(words)!=null) return null;
+        if (words==null || words.trim().isEmpty() || SpokenEdit.from(words)!=null) return null;
         LanguageRequest found=request(SPEAK_HI,"hi",words,null);
         found=request(SPEAK_MR,"mr",words,found);
         return request(SPEAK_EN,"en",words,found);
@@ -93,8 +93,8 @@ final class SigningGuide {
     static boolean languageOnly(String words) {
         LanguageRequest found=request(words);
         if (found==null) return false;
-        return words.substring(0,found.start()).matches("(?is)[\\s,.!?।]*(?:(?:please|can you|could you|आता|अब|कृपया)\\s+)*")
-                && words.substring(found.end()).matches("(?is)(?:\\s+(?:please|now|only|from now on|आता|अब|फक्त|जी))*[\\s,.!?।]*");
+        return words.substring(0,found.start()).matches("(?is)[\\s,.!?।]*(?:(?:please|can you|could you|can we|आता|अब|कृपया|मला|मुझसे)\\s+)*")
+                && words.substring(found.end()).matches("(?is)(?:\\s+(?:please|now|only|from now on|आता|अब|फक्त|साहेब|जी|ना))*[\\s,.!?।]*");
     }
     boolean heard(String words) {
         if (words==null || words.trim().isEmpty()) return false;

@@ -1780,6 +1780,9 @@ public class SecretaryTest {
         assertEquals("hi",guide.language());
         guide.heard("Please switch to English");
         assertEquals("en",guide.language());
+        assertTrue(SigningGuide.languageOnly("मला इंग्रजीत बोला ना."));
+        assertTrue(SigningGuide.languageOnly("Can you tell me in English?"));
+        assertFalse(SigningGuide.languageOnly("Please speak English and change the venue."));
         guide.heard("मसुदा मराठीत लिहा");
         assertEquals("en",guide.language());
         guide.heard("मराठीत बोला");
