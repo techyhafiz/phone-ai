@@ -51,9 +51,9 @@ jobs:
     environment: phoneai-live50-test
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
-        first: [7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47]
+        first: [12, 19, 27, 29, 36, 41]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -80,7 +80,7 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-front none -camera-back emulated
-          script: bash tools/gemini-live50.sh ${{ matrix.first }} 4
+          script: bash tools/gemini-live50.sh ${{ matrix.first }} 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

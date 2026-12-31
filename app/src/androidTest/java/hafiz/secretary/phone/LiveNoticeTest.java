@@ -19,8 +19,10 @@ import androidx.test.runner.lifecycle.Stage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
@@ -100,6 +102,21 @@ public final class LiveNoticeTest {
             tunnelTrust=(X509TrustManager)factory.getTrustManagers()[0];
             tunnelTls=SSLContext.getInstance("TLS");
             tunnelTls.init(null,new X509TrustManager[]{tunnelTrust},null);
+        } else {
+            awaitEmulatorDns();
+        }
+    }
+
+    private static void awaitEmulatorDns() throws UnknownHostException {
+        long deadline=SystemClock.elapsedRealtime()+50_000;
+        while (true) {
+            try {
+                InetAddress.getAllByName("generativelanguage.googleapis.com");
+                return;
+            } catch (UnknownHostException unavailable) {
+                if (SystemClock.elapsedRealtime()>=deadline) throw unavailable;
+                SystemClock.sleep(1_200);
+            }
         }
     }
 
@@ -419,7 +436,7 @@ public final class LiveNoticeTest {
                 return new BlockedSocket(request);
             }
             Log.i(TAG,"opening model="+model);
-            return client.newWebSocket(request,new WebSocketListener() {
+            WebSocket upstream=client.newWebSocket(request,new WebSocketListener() {
                 @Override public void onOpen(WebSocket socket,Response response) { listener.onOpen(socket,response); }
                 @Override public void onMessage(WebSocket socket,String text) { listener.onMessage(socket,text); }
                 @Override public void onMessage(WebSocket socket,ByteString bytes) { listener.onMessage(socket,bytes); }
@@ -430,6 +447,34 @@ public final class LiveNoticeTest {
                 @Override public void onClosed(WebSocket socket,int code,String reason) { listener.onClosed(socket,code,reason); }
                 @Override public void onFailure(WebSocket socket,Throwable error,Response response) { listener.onFailure(socket,error,response); }
             });
+            return MODEL.equals(model)?new ObservedSocket(upstream):upstream;
+        }
+    }
+
+    private record ObservedSocket(WebSocket upstream) implements WebSocket {
+        @Override public Request request() { return upstream.request(); }
+        @Override public long queueSize() { return upstream.queueSize(); }
+        @Override public boolean send(ByteString bytes) { return upstream.send(bytes); }
+        @Override public boolean close(int code,String reason) { return upstream.close(code,reason); }
+        @Override public void cancel() { upstream.cancel(); }
+
+        @Override public boolean send(String message) {
+            if (message.startsWith("{\"toolResponse\":")) logToolError(message);
+            return upstream.send(message);
+        }
+
+        private static void logToolError(String message) {
+            try {
+                JSONArray responses=new JSONObject(message).getJSONObject("toolResponse").getJSONArray("functionResponses");
+                for (int i=0;i<responses.length();i++) {
+                    JSONObject response=responses.getJSONObject(i);
+                    String error=response.getJSONObject("response").optString("error");
+                    if (!error.isEmpty()) {
+                        Log.i(TAG,"tool_error tool="+response.optString("name")+" detail="
+                                +oneLine(error.replace(key,"[redacted]"),260));
+                    }
+                }
+            } catch (org.json.JSONException ignored) { }
         }
     }
 
