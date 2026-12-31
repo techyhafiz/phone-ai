@@ -84,6 +84,10 @@ public final class LiveNoticeTest {
         Assume.assumeTrue("Explicit live model test only","true".equals(getArguments().getString("liveGemini4")));
         assertTrue("Use a disposable emulator",Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish"));
         assertEquals("hafiz.secretary.phone.preview",getInstrumentation().getTargetContext().getPackageName());
+        if (readersOnly()) {
+            cases=new JSONArray(new String(input("cases.json"),StandardCharsets.UTF_8));
+            return;
+        }
         try {
             key=new String(input("credential"),StandardCharsets.UTF_8).trim();
         } finally {
@@ -133,7 +137,8 @@ public final class LiveNoticeTest {
                 transport.proxy(new Proxy(Proxy.Type.HTTP,new InetSocketAddress("127.0.0.1",port)));
                 transport.sslSocketFactory(tunnelTls.getSocketFactory(),tunnelTrust);
             }
-            live=new LiveLink(secretary,key,transport,sockets);
+            if (readersOnly()) transport.addInterceptor(chain -> { throw new IOException("Reader check only"); });
+            live=new LiveLink(secretary,readersOnly()?"":key,transport,sockets);
             sockets.client=(OkHttpClient)get(live,"client");
             set(live,"model",1);
             set(secretary,"live",live);
@@ -142,6 +147,11 @@ public final class LiveNoticeTest {
         runOnUi(() -> ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(injector));
         try (var activity=ActivityScenario.launch(SecretaryActivity.class)) {
             screen=activity;
+            if (readersOnly()) {
+                checkOnDeviceReaders();
+                assertEquals(0,sockets.voice+sockets.transcribe);
+                return;
+            }
             screen.onActivity(secretary -> {
                 assertNotNull(live);
                 SecretaryCallService.start(secretary);
@@ -202,6 +212,60 @@ public final class LiveNoticeTest {
             Log.i(TAG,"case="+index+" summary turns="+turns+" voice="+sockets.voice+" transcribe="+sockets.transcribe
                     +" blocked="+sockets.blocked+" failures="+String.join(",",failures));
         }
+    }
+
+    private static boolean readersOnly() {
+        return "true".equals(getArguments().getString("readersOnly"));
+    }
+
+    private void checkOnDeviceReaders() throws Exception {
+        var reader=new LocalReader();
+        try {
+            byte[] jpeg=input(String.format(Locale.ROOT,"photo-%02d.jpg",index));
+            String draft=fixture.getString("draft");
+            var request=new NoticeDetail.Request(NoticeDetail.Field.VENUE,NoticeDetail.Source.PHOTO);
+            var photo=new java.util.concurrent.CompletableFuture<String>();
+            screen.onActivity(a -> {
+                reader.prepareInk("mr");
+                reader.photo(jpeg,request,draft,photo::complete);
+            });
+            String seen=photo.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            Log.i(TAG,"reader case="+index+" venue_match="+compact(seen).contains(compact(string("venue")))
+                    +" venue="+oneLine(seen,90));
+            screen.onActivity(a -> a.tool("write_word",new JSONObject(),ignored -> {}));
+            getInstrumentation().waitForIdleSync();
+            SystemClock.sleep(300);
+            JSONArray strokes=new JSONArray(new String(input("ink-"+fixture.getInt("inkIndex")+".json"),StandardCharsets.UTF_8));
+            draw(strokes);
+            var ink=new java.util.concurrent.CompletableFuture<String>();
+            byte[][] raster={null};
+            screen.onActivity(a -> {
+                WordEntry editor=(WordEntry)get(a,"wordEntry");
+                Object pad=get(editor,"pad");
+                try {
+                    var snapshot=pad.getClass().getDeclaredMethod("snapshot");
+                    snapshot.setAccessible(true);
+                    raster[0]=(byte[])snapshot.invoke(pad);
+                } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+                assertNotNull(raster[0]);
+                assertNotNull(editor.strokes());
+                reader.word(editor.strokes(),raster[0],ink::complete);
+                a.wordDone("");
+            });
+            String pen=ink.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            var image=new java.util.concurrent.CompletableFuture<String>();
+            screen.onActivity(a -> reader.word(null,raster[0],image::complete));
+            String optical=image.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            String expected=fixture.getString("ink");
+            Log.i(TAG,"reader case="+index+" expected="+expected+" stroke="+pen+" optical="+optical);
+            screen.onActivity(a -> {
+                a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+                a.finalSpeech("नाव दीपाली आहे.");
+                assertEquals(draft,SecretaryStore.draft(a));
+                a.finalSpeech(". दीपाली.");
+                assertEquals(draft.replace("नंतर कळवू","दीपाली"),SecretaryStore.draft(a));
+            });
+        } finally { reader.close(); }
     }
 
     private void photo() throws Exception {

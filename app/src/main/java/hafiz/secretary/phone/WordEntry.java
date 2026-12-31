@@ -260,17 +260,25 @@ final class WordEntry extends LinearLayout {
             return;
         }
         exact.setText(text);
-        if (!other.isEmpty() && !other.equalsIgnoreCase(text)) {
-            alternative.setText(other);
-            alternative.setVisibility(VISIBLE);
-        } else alternative.setVisibility(GONE);
+        alternative.setVisibility(GONE);
         confirmWord();
+        offerAlternative(scanId,other);
+    }
+    void offerAlternative(int scanId,String other) {
+        if (scanId!=activeScan || exact.getVisibility()!=VISIBLE || alternative.getVisibility()==VISIBLE
+                || other.isEmpty() || other.length()>80 || other.contains("[?]") || other.contains("\n")
+                || other.equalsIgnoreCase(exact.getText().toString())) return;
+        alternative.setText(other);
+        alternative.setVisibility(VISIBLE);
     }
 
     private static final class ScanBeam extends View {
         private static final long PASS_MS=1400;
         private final Paint line=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint glow=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final LinearGradient trailShader=new LinearGradient(0,0,0,1,
+                0x0022c55e,0x5522c55e,Shader.TileMode.CLAMP);
+        private final Matrix trailPosition=new Matrix();
         private boolean active;
         private long startedAt;
         private final Runnable frame=this::invalidate;
@@ -281,6 +289,7 @@ final class WordEntry extends LinearLayout {
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             line.setColor(0xff16a34a);
             line.setStrokeWidth(a.dp(3));
+            glow.setShader(trailShader);
         }
         void start() {
             active=true;
@@ -304,10 +313,12 @@ final class WordEntry extends LinearLayout {
             float trail=Math.min(h*0.24f,line.getStrokeWidth()*24f);
             float top=down ? Math.max(0,y-trail) : y;
             float bottom=down ? y : Math.min(h,y+trail);
-            glow.setShader(new LinearGradient(0,top,0,bottom,
-                    down ? new int[]{0x0022c55e,0x5522c55e} : new int[]{0x5522c55e,0x0022c55e},
-                    null,Shader.TileMode.CLAMP));
-            c.drawRect(0,top,w,bottom,glow);
+            if (top<bottom) {
+                trailPosition.setScale(1,down ? bottom-top : top-bottom);
+                trailPosition.postTranslate(0,down ? top : bottom);
+                trailShader.setLocalMatrix(trailPosition);
+                c.drawRect(0,top,w,bottom,glow);
+            }
             c.drawLine(0,y,w,y,line);
             postOnAnimation(frame);
         }

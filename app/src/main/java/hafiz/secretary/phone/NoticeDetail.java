@@ -116,19 +116,20 @@ final class NoticeDetail {
     }
 
     private static final Pattern STATED=Pattern.compile(
-            "^(?:नाव|नाम|(?:the )?name is)\\s+("+PERSON+")(?:\\s+(?:आहे|है))?"
-            +"(?:[.,।!\\s]+\\1)?[.,।!]*$",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
+            "^(?:नाव|नाम|(?:the )?name is)[\\s,:]+("+PERSON+")(?:\\s+(?:आहे|है))?"
+            +"(?:[.,।!\\s]+(\\1))?[.,।!]*$",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
+    static String trimBoundary(String text) {
+        return text.replaceFirst("^[\\s.,।!]+","").trim();
+    }
+    static String statedName(String words) { return statement(words,false); }
     // During clarification the caller may restate the label followed by the name.
     // Require an exact repeat before accepting a new value without displaying it.
-    static String repeatedName(String words) {
+    static String repeatedName(String words) { return statement(words,true); }
+    private static String statement(String words,boolean repeated) {
         if (words.length()>160) return "";
-        Matcher m=STATED.matcher(words.trim());
-        if (!m.matches()) return "";
-        String named=name(m.group(1));
-        if (named.isEmpty()) return "";
-        String tail=words.trim().substring(m.end(1)).replaceFirst("^(?:\\s+(?:आहे|है))?[.,।!\\s]+","")
-                .replaceFirst("[.,।!]+$","").trim();
-        return named.equalsIgnoreCase(tail) ? named : "";
+        Matcher m=STATED.matcher(trimBoundary(words));
+        if (!m.matches() || (repeated && m.group(2)==null)) return "";
+        return name(m.group(1));
     }
     static boolean confirmName(String words,String candidate) {
         String normalized=NoticeChecks.normal(words).replaceFirst("[.!।]+$","").trim();
@@ -153,7 +154,7 @@ final class NoticeDetail {
 
     // Preserve the caller's script and ordering when the model transliterates the buttons.
     static String[] options(String words) {
-        Matcher pair=NAMES.matcher(words.trim());
+        Matcher pair=NAMES.matcher(trimBoundary(words));
         if (!pair.find() || !CHOICE.matcher(NoticeChecks.normal(words)).find()) return null;
         String first=name(pair.group(1)), second=name(pair.group(2));
         if (first.isEmpty() || second.isEmpty() || first.equalsIgnoreCase(second)) return null;

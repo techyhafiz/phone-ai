@@ -50,7 +50,7 @@ final class LocalReader {
         int id=++generation;
         // The local reader is optional. Never let initialization hold up a network fallback.
         Runnable deadline=() -> deliver(id,"",result);
-        main.postDelayed(deadline,4500);
+        main.postDelayed(deadline,9000);
         worker.execute(() -> {
             if (id!=generation) return;
             String text="";
@@ -109,8 +109,10 @@ final class LocalReader {
         while (Math.max(bounds.outWidth,bounds.outHeight)/bounds.inSampleSize>2048) bounds.inSampleSize*=2;
         Bitmap image=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
         if (image==null) return "";
+        com.google.android.gms.tasks.Task<Text> reading=null;
         try (TextRecognizer reader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build())) {
-            Text original=Tasks.await(reader.process(InputImage.fromBitmap(image,0)),3,TimeUnit.SECONDS);
+            reading=reader.process(InputImage.fromBitmap(image,0));
+            Text original=Tasks.await(reading,6,TimeUnit.SECONDS);
             if (field==null) return NoticeDetail.name(original.getText());
             // Only use local OCR directly for a single clearly labelled venue. Keep full
             // documents, ambiguous layouts and names on the document recognition path.
@@ -126,11 +128,18 @@ final class LocalReader {
             matrix.setRotate(-angle);
             matrix.postScale(.82f,.82f);
             Bitmap straight=Bitmap.createBitmap(image,0,0,image.getWidth(),image.getHeight(),matrix,true);
+            com.google.android.gms.tasks.Task<Text> verifying=null;
             try {
-                Text second=Tasks.await(reader.process(InputImage.fromBitmap(straight,0)),2,TimeUnit.SECONDS);
+                verifying=reader.process(InputImage.fromBitmap(straight,0));
+                Text second=Tasks.await(verifying,2,TimeUnit.SECONDS);
                 String checked=NoticeDetail.printedVenue(field,draft,second.getText());
                 return first.equals(checked) ? original.getText() : "";
-            } finally { if (straight!=image) straight.recycle(); }
-        } finally { image.recycle(); }
+            } finally { if (straight!=image) releaseAfterReading(straight,verifying); }
+        } finally { releaseAfterReading(image,reading); }
+    }
+    private static void releaseAfterReading(Bitmap image,com.google.android.gms.tasks.Task<Text> reading) {
+        // Tasks.await timing out doesn't cancel a native reader that still uses the pixels.
+        if (reading==null || reading.isComplete()) image.recycle();
+        else reading.addOnCompleteListener(Runnable::run,t -> image.recycle());
     }
 }

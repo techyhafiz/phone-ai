@@ -53,6 +53,8 @@ dependencies {
     implementation 'androidx.core:core:1.15.0'
     implementation 'com.google.mlkit:text-recognition-devanagari:16.0.1'
     implementation 'com.google.mlkit:digital-ink-recognition:19.0.0'
+    // Same WorkManager used by digital ink. Reserve a separate range from the dialer update job.
+    implementation 'androidx.work:work-runtime:2.7.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
     androidTestImplementation 'androidx.test:runner:1.6.2'

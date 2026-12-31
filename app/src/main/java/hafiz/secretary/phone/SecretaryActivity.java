@@ -193,25 +193,21 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         group.setGravity(Gravity.CENTER);
         ImageView icon;
         if (drawable==R.drawable.ic_write) {
-            icon=new ImageView(this) {
-                final Paint letter=new Paint(Paint.ANTI_ALIAS_FLAG);
-                final Rect bounds=new Rect();
-                @Override protected void onDraw(Canvas c) {
-                    float d=getWidth();
-                    letter.setColor(isSelected() ? (night ? 0xff092150 : WHITE) : ink);
-                    letter.setTextSize(d*.52f);
-                    letter.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-                    letter.getTextBounds("अ",0,1,bounds);
-                    c.drawText("अ",d*.43f-bounds.exactCenterX(),d*.46f-bounds.exactCenterY(),letter);
-                    int saved=c.save();
-                    c.translate(d*.70f,d*.68f);
-                    c.scale(.46f,.46f);
-                    c.translate(-d*.5f,-d*.5f);
-                    super.onDraw(c);
-                    c.restoreToCount(saved);
-                }
-            };
-            icon.setImageResource(drawable);
+            // Draw once at the display density. The ImageView tints both glyphs together.
+            icon=new ImageView(this);
+            int d=dp(76);
+            Bitmap symbol=Bitmap.createBitmap(d,d,Bitmap.Config.ARGB_8888);
+            Canvas canvas=new Canvas(symbol);
+            Paint letter=new Paint(Paint.ANTI_ALIAS_FLAG);
+            letter.setTextSize(d*.52f);
+            letter.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            Rect bounds=new Rect();
+            letter.getTextBounds("अ",0,1,bounds);
+            canvas.drawText("अ",d*.43f-bounds.exactCenterX(),d*.46f-bounds.exactCenterY(),letter);
+            var pen=getDrawable(drawable).mutate();
+            pen.setBounds((int)(d*.47f),(int)(d*.45f),(int)(d*.93f),(int)(d*.91f));
+            pen.draw(canvas);
+            icon.setImageBitmap(symbol);
         } else icon=image(drawable,ink);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         group.addView(icon,size(76,76));
@@ -873,6 +869,9 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     // Only two agreeing final readings may bypass the choice screen. Interim words,
     // assistant speech and a single recognition result are never authority to change a name.
     void finalSpeech(String words) {
+        String clean=NoticeDetail.trimBoundary(words);
+        if (clean.isEmpty()) { interimDone(); return; }
+        words=clean;
         if ((nameChoices && wordEntry==null || nameTurn()>=0) && !session.approved()
                 && !held && !ended && visible && !isAssistantEcho(words,SystemClock.elapsedRealtime())) {
             String confirmed=NoticeDetail.repeatedName(words);
@@ -882,6 +881,33 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                     session.heardSelection(words);
                     picked(confirmed);
                 } else transcript(confirmed);
+                return;
+            }
+            // Transcribe can split "नाव ... आहे. ..." into two final segments. Keep the
+            // original destination during the pause. Only an exact second answer or a tap
+            // confirms this spelling, even if a model write races the end of the sentence.
+            String stated=NoticeDetail.statedName(words);
+            if (!stated.isEmpty() && (nameChoices || session.beginNameChoice())) {
+                interimDone();
+                if (live!=null) live.expectName(-1);
+                if (pendingChoice==null) pendingChoice=localOptions;
+                nameChoices=true;
+                displayChoices(stated,"");
+                int id=visualGeneration;
+                handler.postDelayed(() -> {
+                    if (nameChoices && wordEntry==null && visualGeneration==id && live!=null && visible
+                            && !held && !ended && !session.listening)
+                        live.cue("Ask once if the name on screen is correct, then wait.");
+                },1100);
+                return;
+            }
+            if (nameChoices && !NoticeDetail.name(words).isEmpty()
+                    && !NoticeDetail.confirmName(words,firstChoice)
+                    && !NoticeDetail.confirmName(words,secondChoice)
+                    && NoticeChecks.spokenChoice(words,firstChoice,secondChoice).isEmpty()) {
+                interimDone();
+                displayChoices(NoticeDetail.name(words),"");
+                if (live!=null) live.cue("The caller gave another spelling. Ask if the name on screen is correct.");
                 return;
             }
         }
@@ -926,11 +952,11 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             return;
         }
         if (!session.beginNameChoice()) return;
-        live.expectName(-1);
+        if (live!=null) live.expectName(-1);
         pendingChoice=localOptions;
         nameChoices=true;
         displayChoices(names[0],names.length>1?names[1]:"");
-        live.cue(names.length==1 ? "The app is displaying one possible name. Ask if it is correct. Wait for a tap or yes."
+        if (live!=null) live.cue(names.length==1 ? "The app is displaying one possible name. Ask if it is correct. Wait for a tap or yes."
                 : "Two spellings are on screen. Ask the caller to tap the right one or say first or second. Wait.");
     }
     void interimDone() {
@@ -1871,17 +1897,33 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         int id=++scanGeneration;
         class Results {
             String device=localReader==null?"":null, online;
+            boolean offered;
             void ready() {
-                if (ended || held || editor!=wordEntry || id!=scanGeneration || online==null || device==null) return;
-                scanGeneration++;
+                if (ended || held || editor!=wordEntry || id!=scanGeneration) return;
+                if (offered) {
+                    if (online!=null && device!=null) {
+                        editor.offerAlternative(scanId,online);
+                        editor.offerAlternative(scanId,device);
+                        scanGeneration++;
+                    }
+                    return;
+                }
+                boolean clear=online!=null && !online.isEmpty() && !online.contains("[?]");
+                if (!clear && (device==null || device.isEmpty() && online==null)) return;
+                if (online==null && !allowLocal) return;
+                offered=true;
                 session.processing=0;
-                String primary=online.isEmpty() || online.contains("[?]") ? device : online;
-                Log.i("SecretaryFlow","ink_result online="+!online.isEmpty()+" device="+!device.isEmpty()
-                        +" agree="+(!device.isEmpty() && device.equals(online)));
-                editor.recognized(scanId,primary,device);
+                String primary=clear?online:device;
+                Log.i("SecretaryFlow","ink_first source="+(clear?"online":primary.isEmpty()?"none":"device"));
+                editor.recognized(scanId,primary,device==null?"":device);
+                if (online!=null && device!=null) scanGeneration++;
             }
+            boolean allowLocal;
         }
         Results results=new Results();
+        // Keep the configured per-reader network deadline, but a local answer can
+        // be checked immediately during a slow response. Never replace visible text.
+        handler.postDelayed(() -> { results.allowLocal=true; results.ready(); },2800);
         if (localReader!=null) localReader.word(editor.strokes(),jpeg,text -> {
             results.device=text;
             results.ready();
