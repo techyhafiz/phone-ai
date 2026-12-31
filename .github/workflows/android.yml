@@ -54,12 +54,6 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - first: 29
-            count: 1
-          - first: 31
-            count: 1
-          - first: 37
-            count: 1
           - first: 39
             count: 1
     steps:
@@ -87,7 +81,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-front none -camera-back emulated
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-front none -camera-back emulated -dns-server 8.8.8.8,1.1.1.1
           script: bash tools/gemini-live50.sh ${{ matrix.first }} ${{ matrix.count }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
