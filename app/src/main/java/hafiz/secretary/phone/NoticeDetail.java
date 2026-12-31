@@ -135,6 +135,10 @@ final class NoticeDetail {
         return text.replaceFirst("^[\\s.,।!]+","").trim();
     }
     static String statedName(String words) { return statement(words,false); }
+    static String nameLabel(String words) {
+        String key=NoticeChecks.normal(trimBoundary(words)).replaceFirst("[.,:।!]+$","").trim();
+        return key.matches("नाव|नांव|नाम|(?:the )?name is")?key:"";
+    }
     // Spoken Marathi can join a shortened "आहे" to a preceding name. Never strip a
     // letter to invent a spelling. The explicit, separate repeat supplies every character.
     static String marathiRepeat(String statement,String answer) {
@@ -153,7 +157,12 @@ final class NoticeDetail {
     }
     // During clarification the caller may restate the label followed by the name.
     // Require an exact repeat before accepting a new value without displaying it.
-    static String repeatedName(String words) { return statement(words,true); }
+    static String repeatedName(String words) {
+        if (words.length()>160) return "";
+        String[] pair=trimBoundary(words).split("[.,।!]+\\s*");
+        if (pair.length==2 && pair[0].equalsIgnoreCase(pair[1])) return spokenName(pair[0]);
+        return statement(words,true);
+    }
     private static String statement(String words,boolean repeated) {
         if (words.length()>160) return "";
         Matcher m=STATED.matcher(trimBoundary(words));
@@ -250,7 +259,6 @@ final class NoticeDetail {
         // next write to the confirmed value but let it clarify the exact passage first.
         if (original==null || !WORDS.matcher(original.value()).matches())
             return new Edit(field.key,value,"","",original==MULTIPLE);
-        if (original.value().equals(value)) return null;
         String old=original.label()+original.value();
         if (draft.indexOf(old)!=draft.lastIndexOf(old)) return new Edit(field.key,value,"","",true);
         return new Edit(field.key,value,old,original.label()+value,false);

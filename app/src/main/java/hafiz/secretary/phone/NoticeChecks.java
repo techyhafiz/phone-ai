@@ -312,6 +312,12 @@ final class NoticeChecks {
         return a==b?"":alternatives[a?0:1];
     }
     static String spokenChoice(String words,String first,String second) {
+        // Mentioning the old choice while correcting or asking about it is not
+        // a selection. Leave the complete utterance for the edit/display path.
+        if (NoticeSession.correcting(words) || NoticeSession.explicitIssue(words)
+                || NoticeSession.sendRequest(words) || NoticeDetail.requestsReadback(words)
+                || normal(words).matches(".*(?:दाखवा|दिखाओ|बद्दल|हटवा|काढा|काढून|च्या ऐवजी|के बजाय|"
+                +"\\b(?:instead|remove|delete|display|show|about|without|except|read)\\b).*")) return "";
         NoticeChecks c=new NoticeChecks();
         c.conflict("choice",first,second);
         String selected=c.answer(words);

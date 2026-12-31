@@ -222,6 +222,10 @@ final class NoticeSession {
     boolean personInput() {
         return detailRequest!=null && detailRequest.field().key.equals("name");
     }
+    boolean differentTarget(NoticeDetail.Request next) {
+        return detailRequest!=null && next.field()!=detailRequest.field()
+                && !(personInput() && next.field()==NoticeDetail.Field.NAME);
+    }
     boolean holdsDetail(String text) {
         return detailRequest!=null && !cancelsInput(text) && (NoticeDetail.aside(text)
                 || SigningGuide.languageOnly(text));
@@ -279,6 +283,17 @@ final class NoticeSession {
         if (checks.alternatives!=null || !checks.issue.isEmpty()) return;
         detailEdit=NoticeDetail.edit(request,draft,value);
         if (detailEdit!=null) {
+            if (detailEdit.exact() && detailEdit.old().equals(detailEdit.replacement())) {
+                // Picking the existing spelling confirms that field. It must not
+                // leave a fresh edit permit for a delayed model response.
+                consumedEditPermit=editPermit;
+                editedAt=speechId;
+                appliedSource=source;
+                appliedField=request.field();
+                clearDetail();
+                invalidate();
+                return;
+            }
             detailField=request.field();
             checks.requireDetail(detailEdit);
             reviewAt=-1;

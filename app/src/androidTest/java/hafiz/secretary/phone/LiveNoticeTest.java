@@ -290,7 +290,17 @@ public final class LiveNoticeTest {
                 editor.recognized(0,"माधव","मानव");
                 a.finalSpeech("दुसरा");
                 assertEquals(draft.replace("नंतर कळवू","मानव"),SecretaryStore.draft(a));
-                Log.i(TAG,"reader case="+index+" interrupted_name_and_spoken_ink=true");
+                a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+                a.finalSpeech("नाव.");
+                a.finalSpeech(". संगीता आहे.");
+                assertEquals(draft.replace("नंतर कळवू","मानव"),SecretaryStore.draft(a));
+                a.finalSpeech(". संगीता.");
+                assertEquals(draft.replace("नंतर कळवू","संगीता"),SecretaryStore.draft(a));
+                a.finalSpeech("रवि आणि संगीता ही दोन नावं समन्वयकासाठी पर्याय म्हणून दाखवा.");
+                a.finalSpeech("हो");
+                a.finalSpeech("दुसरा");
+                assertEquals(draft.replace("नंतर कळवू","संगीता"),SecretaryStore.draft(a));
+                Log.i(TAG,"reader case="+index+" interrupted_name_and_spoken_ink=true split_label=true");
             });
         } finally { reader.close(); }
     }

@@ -823,6 +823,9 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     private String[] clipNames={};
     private boolean readingClip, nameChoices;
     private String spokenNameLabel="";
+    private String labelFragment="";
+    private Object fragmentWindow;
+    private long fragmentUntil;
     private int labelScreen=-1;
     private long labelAt;
     int nameTurn() {
@@ -894,6 +897,25 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         words=clean;
         if ((nameChoices && wordEntry==null || nameTurn()>=0) && !session.approved()
                 && !held && !ended && visible && !isAssistantEcho(words,SystemClock.elapsedRealtime())) {
+            // Transcribe can emit the label, answer and repeated answer separately.
+            // Only join a syntactically valid name on this same request, never a command.
+            String label=NoticeDetail.nameLabel(words);
+            if (!label.isEmpty()) {
+                interimDone();
+                labelFragment=label;
+                fragmentWindow=session.voiceWindow();
+                fragmentUntil=SystemClock.elapsedRealtime()+3500;
+                return;
+            }
+            if (fragmentWindow!=null) {
+                if (fragmentWindow==session.voiceWindow() && SystemClock.elapsedRealtime()<fragmentUntil) {
+                    String combined=labelFragment+" "+words;
+                    if (!NoticeDetail.statedName(combined).isEmpty() || !NoticeDetail.marathiRepeat(combined).isEmpty())
+                        words=combined;
+                }
+                fragmentWindow=null;
+                labelFragment="";
+            }
             String confirmed=NoticeDetail.repeatedName(words);
             if (confirmed.isEmpty() && "mr".equals(guide.language())) confirmed=NoticeDetail.marathiRepeat(words);
             if (confirmed.isEmpty() && nameChoices && labelScreen==visualGeneration
@@ -911,6 +933,13 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             // original destination during the pause. Only an exact second answer or a tap
             // confirms this spelling, even if a model write races the end of the sentence.
             String stated=NoticeDetail.statedName(words);
+            if (nameChoices && !stated.isEmpty() && (stated.equalsIgnoreCase(firstChoice)
+                    || stated.equalsIgnoreCase(secondChoice))) {
+                interimDone();
+                session.heardSelection(words);
+                picked(stated.equalsIgnoreCase(firstChoice)?firstChoice:secondChoice);
+                return;
+            }
             if (!stated.isEmpty() && (nameChoices || session.beginNameChoice())) {
                 interimDone();
                 if (live!=null) live.expectName(-1);
@@ -1136,6 +1165,10 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 wordEntry.retry();
                 return;
             }
+            if (!wordEntry.otherReading().isEmpty() && NoticeDetail.confirmName(text,wordEntry.reading())) {
+                askWhichOption(text);
+                return;
+            }
         }
         if (pendingChoice!=null && wordEntry==null && !firstChoice.isEmpty() && NoticeDetail.options(text)==null) {
             String selected=resolving?session.checks.answer(text):secondChoice.isEmpty()
@@ -1152,14 +1185,23 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 return;
             }
             if (!secondChoice.isEmpty() && NoticeDetail.confirmName(text,firstChoice)) {
-                session.heardSelection(text);
-                if (live!=null) live.cue("There are two options. Ask only first or second. Wait for a tap or answer.");
+                askWhichOption(text);
                 return;
             }
             if (!resolving && (NoticeDetail.request(text)!=null || NoticeSession.correcting(text)
                     || !NoticeDetail.displayValue(text,session.draft).isEmpty())) {
                 dismissWord();
                 actions.removeAllViews();
+                home();
+            }
+        }
+        // A late result must never follow a change of destination. The user
+        // may request another field while the previous image is being read.
+        NoticeDetail.Request nextInput=NoticeDetail.request(text);
+        if (nextInput!=null && session.differentTarget(nextInput)) {
+            if (pendingPhoto!=null) cancelPhoto("The caller switched details. Ignore the earlier photo.");
+            if (wordEntry!=null && wordEntry.hasInput()) {
+                dismissWord();
                 home();
             }
         }
@@ -1233,6 +1275,10 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             } else scheduleReview();
         }
         driveVoiceWorkflow();
+    }
+    private void askWhichOption(String text) {
+        session.heardSelection(text);
+        if (live!=null) live.cue("There are two options. Ask only first or second. Wait for a tap or answer.");
     }
     private boolean applyDetail() {
         NoticeDetail.Edit edit=session.detailEdit();
@@ -2044,7 +2090,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         }
         session.picked(option,written);
         actions.removeAllViews();
-        if (!option.isEmpty() && applyDetail()) {
+        if (!option.isEmpty() && (session.editedForInput() || applyDetail())) {
             if (promptCaller) acknowledgeDetail();
             result.accept(obj("selected_detail",option,"draft_updated",true,"current_draft",session.draft,
                     "instruction","This selection is already applied. Say the confirmed detail once, then wait."));
@@ -2189,7 +2235,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                     home();
                 });
                 result.accept(problem("Photo could not be read. Ask to retry or dictate."));
-            } else if (applyDetail()) {
+            } else if (session.editedForInput() || applyDetail()) {
                 result.accept(obj("document_text",text,"draft_updated",true,"current_draft",session.draft,
                         "instruction","The requested field is already updated from the photo. Acknowledge it once, then wait."));
             } else {

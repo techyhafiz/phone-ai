@@ -474,7 +474,7 @@ final class WordEntry extends LinearLayout {
             // on tablets and skip an equivalent view for ordinary sized writing.
             float width=pen.getStrokeWidth();
             float weight=Math.max(.7f*width,Math.min(3f*width,(bottom-top+1)*.065f));
-            if (success && Math.abs(weight-width)>.18f*width && history.size()<=320
+            if (success && bottom-top>=8*width && Math.abs(weight-width)>.18f*width && history.size()<=320
                     && history.stream().noneMatch(s -> s.erase)) {
                 float scale=Math.min(2f,768f/Math.max(w,h));
                 Bitmap view=Bitmap.createBitmap(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)),Bitmap.Config.ARGB_8888);
