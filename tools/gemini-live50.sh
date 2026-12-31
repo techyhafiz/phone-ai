@@ -3,7 +3,7 @@ set -euo pipefail
 
 first=${1:?First case number is required}
 count=${2:?Case count is required}
-[[ $first =~ ^[0-9]+$ && $count =~ ^[0-9]+$ && $first -ge 7 && $count -gt 0 && $((first + count)) -le 51 ]]
+[[ $first =~ ^[0-9]+$ && $count =~ ^[0-9]+$ && $first -ge 1 && $count -gt 0 && $((first + count)) -le 51 ]]
 [[ $(adb get-serialno) == emulator-* && $(adb shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
 : "${PHONEAI_LIVE50_GEMINI_KEY:?A test credential is required}"
 

@@ -22,6 +22,21 @@ final class NoticeSession {
     private int offlineReviewRevision=-1, offlineReviewAfter=-1;
     private int reviewedByVoice=-1;
     private long editPermit, consumedEditPermit=-1;
+    // A secondary transcript may span multiple packets. It belongs only to the
+    // caller turn and draft in which its first packet arrived.
+    private Object voiceWindow=new Object();
+    private NoticeDetail.Request detailRequest;
+    private NoticeDetail.Edit detailEdit;
+    private NoticeDetail.Source lastDetailSource;
+    private NoticeDetail.Source appliedSource;
+    private NoticeDetail.Field detailField,appliedField;
+    private long appliedUntil;
+    private String displayOnly="";
+    private long detailUntil;
+    private static final long NAME_ANSWER_MS=30_000;
+    private static final Pattern CANCEL_INPUT=Pattern.compile(
+            "थांब|रुक|ठहर|रद्द|बंद करा|बंद करो|(?:फोटो|कॅमेरा|पर्याय) नको|\\b(?:cancel|stop|never mind|close it)\\b",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern REVIEWED=Pattern.compile(
             "^(?:(?:हो|होय|हा|हाँ|हां|yes|ok(?:ay)?|ठीक आहे|ठीक है)[ ,.!।]+)?(?:(?:मी )?(?:मसुदा )?(?:तपासल[ाे]|बरोबर आहे)|(?:मैंने )?(?:मसौदा )?(?:देख लिया|सही है)|(?:i (?:have )?)?(?:checked|reviewed) (?:the draft|it))",
             Pattern.CASE_INSENSITIVE);
@@ -77,6 +92,8 @@ final class NoticeSession {
             "[\\p{Nd}₹]|वाज|बजे|सकाळ|संध्याकाळ|दुपार|तारीख|दिनांक|रुपय|रक्कम|फ्लॅट|श्री[. ]|नाव[: ]|बैठक|मीटिंग|"
             +"\\b(time|meeting|flat|date|amount|rupees|venue|name|am|pm)\\b",Pattern.CASE_INSENSITIVE);
     private String ticket="";
+    private final String sessionId=UUID.randomUUID().toString().substring(0,8);
+    private int ticketNumber;
     private static final Pattern STOP = Pattern.compile("थांब|रुक|बदल|ठहर|रद्द|मत भेज|पाठवू न|cancel|stop|wait|don't|don’t|do not|change|hold on",Pattern.CASE_INSENSITIVE);
     private static final Pattern SEND = Pattern.compile("पाठव|शेअर|शेयर|वॉट्स|व्हॉट्स|वाट्स|व्हाट्स|भेज|सेंड|\\b(resend|send|share|whatsapp|whats\\s*app|what'?s\\s*app)\\b",Pattern.CASE_INSENSITIVE);
     private static final Pattern SEND_COMMAND = Pattern.compile(
@@ -158,6 +175,13 @@ final class NoticeSession {
                 && text.matches("(?is).*(फक्त|केवळ|सिर्फ|केवल|\\b(?:just|only)\\b).*");
     }
     int speechNumber() { return speechId; }
+    Object voiceWindow() { return voiceWindow; }
+    boolean canRecoverClock(String value) {
+        if (draft.isEmpty() || approved() || correctionPending() || detailRequest!=null || detailEdit!=null
+                || value.length()>160 || !correcting(value) || cancelsInput(value) || sendRequest(value)
+                || NoticeDetail.refersToInput(NoticeChecks.normal(value))) return false;
+        return checks.isExplicitClockChange(draft,value);
+    }
     private void checkpoint() {
         revision++;
         if (!draft.isEmpty()) storageFailed=!SecretaryStore.draft(context,draft,checks.json().toString());
@@ -165,7 +189,11 @@ final class NoticeSession {
     void invalidate() { ticket=""; }
     void gap() {
         revoke();
+        clearDetail();
+        appliedSource=null;
+        appliedField=null;
         words="";
+        displayOnly="";
         reviewAt=-1;
         offlineReviewRevision=reviewedByVoice=-1;
         retrievedNumber=0;
@@ -177,17 +205,76 @@ final class NoticeSession {
     void interim() { listening=true; invalidate(); }
     void clearListening() { listening=false; }
     void ignoreTranscript() { listening=false; }
+    void clearDetail() {
+        detailRequest=null;
+        detailEdit=null;
+        detailField=null;
+        lastDetailSource=null;
+        detailUntil=0;
+    }
+    boolean expectsName() {
+        return detailRequest!=null && detailRequest.source()==NoticeDetail.Source.SPEECH
+                && SystemClock.elapsedRealtime()<detailUntil && !waitingChoice && !waitingCamera && processing==0;
+    }
+    boolean expectsOptions() {
+        return detailRequest!=null && detailRequest.source()==NoticeDetail.Source.CHOICE;
+    }
+    boolean expectsPhoto() {
+        return detailRequest!=null && detailRequest.source()==NoticeDetail.Source.PHOTO;
+    }
+    NoticeDetail.Edit detailEdit() { return detailEdit; }
+    String displayOnly() { return displayOnly; }
+    private boolean needsDetailClarification() {
+        return detailEdit!=null && detailEdit.needsTarget()
+                || photoAt==speechId && photo.contains("[?]") && pickedAt!=speechId;
+    }
+    boolean editedForInput() { return editPermit==consumedEditPermit && editedAt==speechId; }
+    boolean alreadyApplied(String tool) {
+        if (!editedForInput() || appliedSource==null) return false;
+        return switch (appliedSource) {
+            case PHOTO -> "photo".equals(tool);
+            case CHOICE -> "choose".equals(tool);
+            case INK -> "write_word".equals(tool);
+            case SPEECH -> false;
+        };
+    }
+    static boolean cancelsInput(String text) { return CANCEL_INPUT.matcher(text).find(); }
+
+    private void acceptDetail(NoticeDetail.Source source,String value) {
+        NoticeDetail.Request request=detailRequest;
+        clearDetail();
+        if (value.isEmpty()) return;
+        lastDetailSource=source;
+        detailUntil=SystemClock.elapsedRealtime()+NAME_ANSWER_MS;
+        if (request==null) return;
+        if (request.source()!=source && !(source==NoticeDetail.Source.INK
+                && (request.source()==NoticeDetail.Source.CHOICE || request.source()==NoticeDetail.Source.SPEECH))) return;
+        if (checks.alternatives!=null || !checks.issue.isEmpty()) return;
+        detailEdit=NoticeDetail.edit(request,draft,value);
+        if (detailEdit!=null) {
+            detailField=request.field();
+            checks.requireDetail(detailEdit);
+            reviewAt=-1;
+            checkpoint();
+        }
+    }
     void photoRead(String text) {
+        voiceWindow=new Object();
+        displayOnly="";
         photo=text;
-        photoAt=speechId;
+        photoAt=text.isEmpty()?-1:speechId;
         if (!text.isEmpty()) editPermit++;
+        else consumedEditPermit=editPermit;
         invalidate();
+        acceptDetail(NoticeDetail.Source.PHOTO,text);
     }
     boolean heard(String value) {
         return heard(value,false);
     }
     void heardSelection(String value) { heard(value,true); }
     private boolean heard(String value,boolean selection) {
+        boolean justApplied=editedForInput();
+        voiceWindow=new Object();
         words=value;
         speechId++;
         editPermit++;
@@ -196,7 +283,50 @@ final class NoticeSession {
         speech.add(value);
         while (speech.size()>24) speech.removeFirst();
         boolean stop=STOP.matcher(stripNoChangesLead(value)).find();
+        displayOnly="";
         if (selection) { revoke(); return false; }
+        NoticeDetail.Request next=NoticeDetail.request(value);
+        displayOnly=NoticeDetail.displayValue(value,draft);
+        if (!displayOnly.isEmpty()) {
+            clearDetail();
+            revoke();
+            return false;
+        }
+        if (next==null && expectsName() && !NoticeDetail.name(value).isEmpty()) {
+            choice="";
+            revoke();
+            acceptDetail(NoticeDetail.Source.SPEECH,value);
+            return false;
+        }
+        boolean status=NON_EDIT.matcher(value.trim()).matches() || READ_OR_STATUS.matcher(value.trim()).matches();
+        if (next!=null) {
+            if (detailRequest!=null && next.field()==NoticeDetail.Field.NAME
+                    && detailRequest.field().key.equals("name") && SystemClock.elapsedRealtime()<detailUntil)
+                next=new NoticeDetail.Request(detailRequest.field(),next.source());
+            // A caller can say "use the one I selected" just after the tap was applied.
+            // Acknowledge that edit without reopening the input or granting another write.
+            if (justApplied && next.source()==appliedSource && next.field()==appliedField
+                    && SystemClock.elapsedRealtime()<appliedUntil && NoticeDetail.usesPreviousValue(NoticeChecks.normal(value))) {
+                revoke();
+                consumedEditPermit=editPermit;
+                editedAt=speechId;
+                return stop;
+            }
+            boolean usePrevious=next.source()==lastDetailSource && SystemClock.elapsedRealtime()<detailUntil
+                    && NoticeDetail.usesPreviousValue(NoticeChecks.normal(value));
+            clearDetail();
+            detailRequest=next;
+            detailUntil=SystemClock.elapsedRealtime()+NAME_ANSWER_MS;
+            revoke();
+            if (usePrevious) acceptDetail(next.source(),next.source()==NoticeDetail.Source.PHOTO ? photo : choice);
+            else if (next.source()==NoticeDetail.Source.PHOTO) photo="";
+            else choice="";
+            return stop;
+        }
+        boolean continuation=detailRequest!=null && NoticeDetail.refersToInput(NoticeChecks.normal(value))
+                && !explicitIssue(value) && !cancelsInput(value);
+        if (continuation) return stop;
+        if (!status || cancelsInput(value)) clearDetail();
         if (KEEP.matcher(value.trim()).matches() && checks.mayKeep()) { checks.keep(); checkpoint(); }
         else if (!NO_EDIT.matcher(value.trim()).matches() && !SigningGuide.languageOnly(value)
                 && !explicitIssue(value) && (signatureAnswer(value)==null || !approved())
@@ -207,11 +337,17 @@ final class NoticeSession {
         return stop;
     }
     void picked(String option) {
-        waitingChoice=false; choice=option; pickedAt=speechId; reviewAt=-1; revoke();
-        if (!option.isEmpty()) editPermit++;
-        if (checks.alternatives!=null) { checks.select(option,draft); checkpoint(); }
+        picked(option,false);
     }
-    void approve(boolean whatsapp) { approvedAt=speechId; share=whatsapp; invalidate(); }
+    void picked(String option,boolean written) {
+        displayOnly="";
+        waitingChoice=false; choice=option; pickedAt=option.isEmpty()?-1:speechId; reviewAt=-1; revoke();
+        if (!option.isEmpty()) editPermit++;
+        else consumedEditPermit=editPermit;
+        if (checks.alternatives!=null) { clearDetail(); checks.select(option,draft); checkpoint(); }
+        else acceptDetail(written?NoticeDetail.Source.INK:NoticeDetail.Source.CHOICE,option);
+    }
+    void approve(boolean whatsapp) { voiceWindow=new Object(); approvedAt=speechId; share=whatsapp; invalidate(); }
     boolean approved() { return approvedAt>=0; }
     void offerVoiceReview() {
         offlineReviewRevision=revision;
@@ -237,7 +373,7 @@ final class NoticeSession {
             reviewAt=Math.max(0,speechId-1);
         }
     }
-    void revoke() { approvedAt=-1; invalidate(); }
+    void revoke() { voiceWindow=new Object(); approvedAt=-1; invalidate(); }
     void consumeApproval() {
         revoke();
         consumedEditPermit=editPermit;
@@ -261,6 +397,7 @@ final class NoticeSession {
     }
     JSONObject snapshot() {
         return obj("latest",words,"final_transcript",new JSONArray(speech),"draft",draft,"reading_lines",numbered(),
+                "awaiting_name",expectsName(),"edit_already_applied",editedForInput(),
                 "selected_detail",choice,"waiting_for_detail",waitingChoice,"needs_readback",needsReview(),
                 "unresolved_correction",correctionPending(),"draft_is_issued",false,
                 "required_values",checks.json().optJSONObject("pending"),"confirmed_values",checks.json().optJSONObject("confirmed"),
@@ -272,12 +409,17 @@ final class NoticeSession {
     JSONObject read() {
         boolean visualInput=editPermit!=consumedEditPermit
                 && (photoAt==speechId && !photo.isEmpty() || pickedAt==speechId && !choice.isEmpty());
-        if (!listening && (!words.isEmpty() || visualInput) && ticket.isEmpty()) ticket=UUID.randomUUID().toString();
+        if (!listening && (!words.isEmpty() || visualInput) && ticket.isEmpty())
+            ticket=sessionId+"-"+(++ticketNumber);
         String instruction;
         if (ticket.isEmpty()) instruction="No finalized words available. Wait or ask the caller to repeat.";
         else if (approved()) instruction=speechId>approvedAt && signatureAnswer(words)!=null
                 ? "The caller answered the signature question. Call finish now."
                 : "The draft is already approved. Ask whether to sign and wait for a separate spoken yes or no.";
+        else if (editedForInput()) instruction="This edit is already applied. Use the displayed draft. Wait for the next request.";
+        else if (needsDetailClarification()) instruction="Ask which field or unclear text the caller means before writing.";
+        else if (!displayOnly.isEmpty()) instruction="The requested detail is already on screen. Do not change the draft.";
+        else if (expectsName()) instruction="Ask only for the name. Wait for the caller's answer.";
         else instruction="Check details against the caller's speech.";
         return obj("ticket",ticket,"context",snapshot(),"instruction",instruction);
     }
@@ -291,6 +433,11 @@ final class NoticeSession {
         String error=check(args);
         if (!error.isEmpty()) return error;
         if (approved()) return "The current draft was approved. Wait for a new correction before editing.";
+        if (needsDetailClarification()) return "Clarify the uncertain text or repeated field before editing.";
+        if (pickedAt!=speechId && photoAt!=speechId && (!displayOnly.isEmpty() || NoticeDetail.requestsReadback(words)))
+            return "The caller only requested a display or readback. Do not edit.";
+        if (detailRequest!=null && !explicitIssue(words))
+            return "Wait for the requested detail. Do not guess a value from the request.";
         if (editPermit==consumedEditPermit || (speechId<=editedAt && pickedAt!=speechId && photoAt!=speechId))
             return "Already edited for this instruction. Wait for the caller's next request.";
         if (undo && !UNDO.matcher(words.trim()).matches()) return "Undo requires a direct request to undo the last change.";
@@ -308,14 +455,14 @@ final class NoticeSession {
         } else {
             String old=args.optString("old"), replacement=args.optString("replacement");
             boolean replaceAll=args.optBoolean("all") || "true".equalsIgnoreCase(args.optString("all"));
-            SpokenEdit spoken=SpokenEdit.from(words);
+            String[] clockEdit=detailEdit==null ? checks.exactTimeEdit(draft,words) : null;
+            SpokenEdit spoken=detailEdit==null && clockEdit==null ? SpokenEdit.from(words) : null;
             SpokenEdit.Match literal=spoken==null ? null : spoken.in(draft);
             if (literal!=null && literal.ambiguous())
                 return "That wording occurs more than once. Ask which occurrence to replace.";
             if (old.length()>24000 || replacement.length()>24000) return "The edit is too long. Use a shorter passage.";
             if (replaceAll && !words.matches("(?is).*(सगळ|सर्व|सार्वत्रिक|प्रत्येक|सभी|हर जगह|\\ball\\b|\\bevery\\b|everywhere).*")) {
-                String[] timeEdit=checks.exactTimeEdit(draft,words);
-                if (timeEdit==null || timeEdit.length<3 || !timeEdit[0].equals(old) || !timeEdit[1].equals(replacement))
+                if (clockEdit==null || clockEdit.length<3 || !clockEdit[0].equals(old) || !clockEdit[1].equals(replacement))
                     return "Use an exact passage or confirm which occurrences should change.";
             }
             boolean rewrite=words.matches("(?is).*(rewrite|पूर्ण बदल|नव्याने लिहा|पुन्हा लिहा|फिर से लिखो).*");
@@ -348,6 +495,11 @@ final class NoticeSession {
             if (next.length()>24000) return "The draft is too long. Use a separate notice.";
             if (next.isEmpty() || next.equals(draft)) return "Empty or unchanged draft.";
             if (next.contains("[?]")) return "Clarify unclear text first.";
+            if (detailEdit!=null && detailEdit.exact() && !draft.replace(detailEdit.old(),detailEdit.replacement()).equals(next))
+                return "Change only the confirmed detail in its original field.";
+            if (clockEdit!=null && words.matches("(?is).*(?:फक्त वेळ|सिर्फ समय|only (?:the )?time).*")
+                    && !draft.replace(clockEdit[0],clockEdit[1]).equals(next))
+                return "Change only the requested time. Preserve every other word.";
             if (literal!=null && !next.equals(literal.updated().trim().replaceAll("\\n{3,}","\\n\\n")))
                 return "Make only the replacement in the caller's latest words. Keep the rest of the draft.";
             if (literal==null && previous.contains(next) && !checks.hasPendingChange())
@@ -358,12 +510,13 @@ final class NoticeSession {
             if (correctionPending() && !words.matches("(?is).*(undo|मागे|आधीचं|पूर्वीचं|वापस).*")) return "Resolve the current correction before undo.";
             updated=priorChecks.getLast();
         } else {
-            String conflict=checks.check(next,true,draft);
+            String changedField=detailEdit!=null && detailEdit.exact() ? detailEdit.key() : null;
+            String conflict=checks.check(next,true,draft,changedField);
             if (!conflict.isEmpty()) {
                 if (checks.alternatives!=null) { revoke(); checkpoint(); }
                 return conflict;
             }
-            updated=checks.applied(draft,next,words);
+            updated=checks.applied(draft,next,words,changedField);
         }
         if (!SecretaryStore.draft(context,next,updated.json().toString())) return "Unable to protect this edit. Keep the previous draft and explain.";
         if (undo) { previous.removeLast(); priorChecks.removeLast(); }
@@ -377,6 +530,10 @@ final class NoticeSession {
         revoke();
         consumedEditPermit=editPermit;
         editedAt=speechId;
+        appliedSource=detailEdit==null ? null : lastDetailSource;
+        appliedField=detailField;
+        appliedUntil=detailUntil;
+        clearDetail();
         draft=next;
         checks=updated;
         revision++;

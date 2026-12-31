@@ -41,6 +41,10 @@ final class LiveLink implements CallAudio.Input {
     private boolean started, resuming, waitingForPair;
     private int model, retries, stallReconnects;
     private int droppedAudio;
+    private int answerTurn=-1;
+    private int speechSamples, quietSamples;
+    private boolean answerEnded;
+    private long answerDeadline;
     private long userSpokeAt;
     private boolean stallFlushed;
     private Call activePhoto;
@@ -77,6 +81,7 @@ final class LiveLink implements CallAudio.Input {
                 : "Could not connect to Secretary. Your draft is kept.");
     };
     private void awaitPair() {
+        expectName(-1);
         if (!waitingForPair) {
             waitingForPair=true;
             clearVoiceWatchdog();
@@ -240,6 +245,38 @@ final class LiveLink implements CallAudio.Input {
         String encoded = Base64.encodeToString(pcm,Base64.NO_WRAP);
         if (!t.audio(encoded)) recoverAudio(t,null);
         else if (!v.audio(encoded)) recoverAudio(v,t);
+        else if (answerTurn>=0 && !answerEnded && SystemClock.elapsedRealtime()<answerDeadline)
+            detectShortAnswer(pcm,t,answerTurn);
+    }
+    synchronized void expectName(int turn) {
+        answerTurn=turn;
+        answerDeadline=SystemClock.elapsedRealtime()+30_000;
+        speechSamples=quietSamples=0;
+        answerEnded=false;
+    }
+
+    // The transcription service sometimes misses the boundary after a single short name.
+    // Signal the pause once, on Transcribe only. The next audio frame continues the same socket.
+    private void detectShortAnswer(byte[] pcm,Socket stt,int turn) {
+        int samples=pcm.length/2;
+        if (samples==0) return;
+        long energy=0;
+        for (int i=0;i<samples*2;i+=2) {
+            int sample=(pcm[i]&255) | (pcm[i+1]<<8);
+            energy+=(long)sample*sample;
+        }
+        if (energy/samples>650L*650) {
+            speechSamples+=samples;
+            quietSamples=0;
+        } else if (speechSamples<1600) speechSamples=0;
+        else quietSamples+=samples;
+        if (quietSamples<8000) return;
+        answerEnded=true;
+        main.post(() -> {
+            if (!stt.current() || !readyForCallAudio() || ui.nameTurn()!=turn) return;
+            stt.postControl(obj("realtimeInput",obj("audioStreamEnd",true)));
+            ui.nameAudioEnded(turn);
+        });
     }
     private void recoverAudio(Socket socket,Socket partialTranscription) {
         droppedAudio=0;
@@ -273,6 +310,7 @@ final class LiveLink implements CallAudio.Input {
     synchronized void hold() {
         if (closed || held) return;
         held=true;
+        expectName(-1);
         cardGeneration++;
         clearPairDeadline();
         clearVoiceWatchdog();
@@ -393,6 +431,9 @@ final class LiveLink implements CallAudio.Input {
                 if (!current()) return;
                 if (stt) {
                     postControl(obj("setup",obj("model","models/"+name,"generationConfig",obj("responseModalities",array("TEXT")),
+                        "realtimeInputConfig",obj("automaticActivityDetection",obj(
+                            "startOfSpeechSensitivity","START_SENSITIVITY_HIGH","prefixPaddingMs",300,
+                            "endOfSpeechSensitivity","END_SENSITIVITY_LOW","silenceDurationMs",650)),
                         "inputAudioTranscription",obj("mode","VERBATIM","customVocabulary",
                             array(SecretaryStore.SOCIETY, SecretaryStore.SIGNER,"हडपसर","भोरी पडळ","गृहरचना","पुनर्विकास","थकबाकी")))));
                     return;
@@ -410,7 +451,7 @@ final class LiveLink implements CallAudio.Input {
                     // Source: https://aistudio.google.com/docs/live-api/capabilities.md#configure-automatic-vad
                     // Source: https://aistudio.google.com/docs/live-api/session-management.md#context-window-compression
                     postControl(obj("setup",obj("model","models/"+name,"generationConfig",obj("responseModalities",array("AUDIO")),
-                            "outputAudioTranscription",obj(),
+                            "inputAudioTranscription",obj(),"outputAudioTranscription",obj(),
                             "realtimeInputConfig",obj("automaticActivityDetection",obj(
                                     "disabled",false,
                                     "startOfSpeechSensitivity","START_SENSITIVITY_LOW",
@@ -487,6 +528,26 @@ final class LiveLink implements CallAudio.Input {
             return true;
         }
         private final java.util.Map<String,String> transcriptSources=new java.util.HashMap<>();
+        private final StringBuilder callerText=new StringBuilder();
+        private Object callerWindow;
+        private String callerTranscriptId;
+        private void appendCaller(String id,String text) {
+            if (!id.equals(callerTranscriptId)) {
+                callerText.setLength(0);
+                callerWindow=ui.voiceWindow();
+                callerTranscriptId=id;
+            }
+            if (callerWindow!=null && callerText.length()<=160)
+                callerText.append(text,0,Math.min(text.length(),161-callerText.length()));
+        }
+        private void finishCaller(String id) {
+            if (!id.equals(callerTranscriptId)) return;
+            if (callerWindow!=null && callerText.length()>0 && callerText.length()<=160)
+                ui.backupTranscript(callerWindow,callerText.toString().trim());
+            callerText.setLength(0);
+            callerWindow=null;
+            callerTranscriptId=null;
+        }
         void receive(JSONObject event,java.util.List<byte[]> pcmChunks) throws JSONException {
             String type=event.optString("event_type");
             String reason=switch (type) {
@@ -559,12 +620,16 @@ final class LiveLink implements CallAudio.Input {
                 if (!tid.isEmpty() && tid.length()<=160 && transcriptSources.size()<64)
                     transcriptSources.put(tid,event.optString("source","model"));
             } else if (type.equals("output.transcript.stop")) {
+                finishCaller(event.optString("transcript_id"));
                 transcriptSources.remove(event.optString("transcript_id"));
             } else if (type.equals("output.transcript.delta")) {
                 String tid=event.optString("transcript_id");
                 String src=event.optString("source",tid.isEmpty()?"model":transcriptSources.getOrDefault(tid,""));
                 if ("model".equals(src) && !"interim".equals(event.optString("transcription_type"))) {
                     ui.assistantText(event.optString("delta",event.optString("text")));
+                } else if ("user".equals(src) && !tid.isEmpty()
+                        && "final".equalsIgnoreCase(event.optString("transcription_type","final"))) {
+                    appendCaller(tid,event.optString("delta",event.optString("text")));
                 }
             }
             if (type.equals("output.interrupted")) ui.interrupted();
@@ -573,6 +638,10 @@ final class LiveLink implements CallAudio.Input {
                 ui.assistantTurnDone();
             if (content!=null) {
                 if (content.optBoolean("interrupted")) ui.interrupted();
+                JSONObject input=content.optJSONObject("inputTranscription");
+                if (input!=null) appendCaller("",input.optString("text"));
+                if (content.optBoolean("turnComplete") || input!=null && input.optBoolean("finished"))
+                    finishCaller("");
                 JSONObject spoken=content.optJSONObject("outputTranscription");
                 if (spoken!=null) ui.assistantText(spoken.optString("text"));
                 if (content.optBoolean("turnComplete")) ui.assistantTurnDone();
@@ -679,6 +748,10 @@ final class LiveLink implements CallAudio.Input {
             }
         }
         private void reportVisualResult(String function,JSONObject result) {
+            if (result.optBoolean("draft_updated")) {
+                cue("The requested detail is already applied. Read current context and acknowledge it once. Do not edit again.");
+                return;
+            }
             switch (function) {
                 case "photo" -> {
                     if (result.has("document_text"))
@@ -767,12 +840,12 @@ final class LiveLink implements CallAudio.Input {
         String plain=contents.toString();
         String withThinking=obj("contents",contents.optJSONArray("contents"),
                 "generationConfig",obj("thinkingConfig",obj("thinkingLevel","LOW"))).toString();
-        readPhoto(withThinking,plain,0,false,ocrDeadline(),done);
+        readPhoto(withThinking,plain,WORD.equals(prompt),0,false,ocrDeadline(),done);
     }
     private static long ocrDeadline() {
         return SystemClock.elapsedRealtime()+TimeUnit.SECONDS.toMillis(OCR_TIMEOUT_SECONDS);
     }
-    private void readPhoto(String json,String plain,int index,boolean triedPlain,long deadline,Consumer<String> done) {
+    private void readPhoto(String json,String plain,boolean handwriting,int index,boolean triedPlain,long deadline,Consumer<String> done) {
         if (closed) return;
         if (index==OCR.length) {
             Log.i("SecretaryFlow","ocr_exhausted");
@@ -783,7 +856,7 @@ final class LiveLink implements CallAudio.Input {
         long started=SystemClock.elapsedRealtime();
         long remaining=deadline-started;
         if (remaining<=0) {
-            readPhoto(json,plain,index+1,false,ocrDeadline(),done);
+            readPhoto(json,plain,handwriting,index+1,false,ocrDeadline(),done);
             return;
         }
         Log.i("SecretaryFlow","ocr_start model="+modelName+" idx="+index+" plain="+triedPlain+" payloadBytes="+json.length());
@@ -830,12 +903,14 @@ final class LiveLink implements CallAudio.Input {
                 main.post(() -> {
                     if (closed || activePhoto!=call) return;
                     activePhoto=null;
-                    if (!result.isEmpty()) done.accept(result);
+                    boolean unusable=handwriting && (result.length()>80 || result.contains("\n") || result.contains("\r")
+                            || result.contains("[?]") && index+1<OCR.length);
+                    if (!result.isEmpty() && !unusable) done.accept(result);
                     else if (accessDenied) done.accept("");
                     else if (retryPlain && SystemClock.elapsedRealtime()<deadline) {
                         Log.i("SecretaryFlow","ocr_retry_plain model="+modelName);
-                        readPhoto(json,plain,index,true,deadline,done);
-                    } else readPhoto(json,plain,index+1,false,ocrDeadline(),done);
+                        readPhoto(json,plain,handwriting,index,true,deadline,done);
+                    } else readPhoto(json,plain,handwriting,index+1,false,ocrDeadline(),done);
                 });
             }
         });

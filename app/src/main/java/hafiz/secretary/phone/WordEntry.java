@@ -166,6 +166,7 @@ final class WordEntry extends LinearLayout {
         a.readWord(jpeg,activeScan);
     }
     boolean scanning() { return waiting && beam.getVisibility()==VISIBLE; }
+    boolean hasInput() { return pad.hasStrokes() || exact.getVisibility()==VISIBLE; }
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(countdown);
         beam.stop();

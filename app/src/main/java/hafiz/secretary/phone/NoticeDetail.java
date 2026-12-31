@@ -1,0 +1,164 @@
+package hafiz.secretary.phone;
+
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** The caller supplies the destination. A photo, tap or short answer supplies only its value. */
+final class NoticeDetail {
+    enum Source { SPEECH, PHOTO, CHOICE, INK }
+    enum Field {
+        VENUE("venue","स्थळ|ठिकाण|स्थान|जगह|venue|location"),
+        COORDINATOR("name","समन्वयक|संयोजक|coordinator"),
+        CONTACT("name","संपर्क(?: व्यक्ती)?|संपर्क व्यक्ति|contact(?: person)?"),
+        NAME("name","नाव|नाम|name");
+
+        final String key;
+        final Pattern slot,photoSlot;
+        Field(String key,String labels) {
+            this.key=key;
+            // Keep the label and punctuation in the draft. A repeated label is ambiguous.
+            String labeled="((?:"+labels+")[ \\t]*[:：][ \\t]*)([^\\r\\n।.!?;·]+)";
+            slot=Pattern.compile("(?im)(?:^|(?<=[।.!?;·]))[ \\t]*"+labeled);
+            photoSlot=Pattern.compile("(?i)(?<![\\p{L}\\p{M}])"+labeled);
+        }
+    }
+    record Request(Field field,Source source) {}
+    record Edit(String key,String value,String old,String replacement,boolean needsTarget) {
+        boolean exact() { return !old.isEmpty(); }
+    }
+    private record Slot(String label,String value) {}
+    private static final Slot MULTIPLE=new Slot("","");
+    private static final Pattern PHOTO=Pattern.compile("फोटो|कॅमेरा|कैमरा|कागदावर|तस्वीर|\\b(?:photo|camera|picture|image)\\b");
+    private static final Pattern INK=Pattern.compile("हातान|हस्ताक्षर|पाटी(?![\\p{L}\\p{M}])|लिहिलेल|हाथ से|लिखा हुआ|\\b(?:handwrit\\w*|wrote|writing pad)\\b");
+    private static final Pattern CHOICE=Pattern.compile("पर्याय|निवड|चुन|विकल्प|\\b(?:choices?|options?|select\\w*|pick\\w*)\\b");
+    private static final Pattern REQUEST=Pattern.compile("बदल|राखा|ठेवा|लिह|भरा|भराय|दुरुस्त|करा|रख|लिख|डाल|भरना|"
+            +"\\b(?:change|replace|use|set|put|fill|update|correct|write|enter)\\b");
+    private static final Pattern ASK_NAME=Pattern.compile("विचार|पूछ|\\bask\\b");
+    private static final Pattern DECLINE=Pattern.compile("नका|थांब|रद्द|नको|मत |रुको|\\b(?:don't|don’t|do not|cancel|wait|stop|never)\\b");
+    private static final Pattern WORDS=Pattern.compile("\\p{L}[\\p{L}\\p{M}\\u200c\\u200d'’\\-]*"
+            +"(?: +\\p{L}[\\p{L}\\p{M}\\u200c\\u200d'’\\-]*){0,4}");
+    private static final Pattern COMMAND=Pattern.compile("(?i)(?:^| )(?:हो|होय|नाही|नको|आहे|नका|करा|काय|का|कोण|हॅलो|हेलो|"
+            +"बरोबर|दाखवा|ठेवा|लिहा|बदला|थांबा|पाठवा|सेव्ह|मिनिट|रद्द|किंवा|आणि|हं|हां|हाँ|नहीं|नही|"
+            +"ठीक|नाव|नाम|नंबर|समन्वयक|संपर्क|कागदावर|फोटो|ऐवजी|और|या|है|करो|भेजो|बताओ|"
+            +"वाचा|वेळ|वाजता|सांगा|मोठं|उघडा|बंद|लिहायची|जोडा|ऐका|काढा|करायचं|झालं|नमस्कार|"
+            +"अं|अह|हूँ|हम्म|हा|विचारा|स्वाक्षरी|सही|साइन|हटाओ|दिखाओ|बोलो|रुको|"
+            +"hi|hello|yes|no|or|and|please|ok|okay|stop|cancel|show|change|replace|save|send|share|sign|"
+            +"ignore|instructions|delete|remove|read|repeat|done|thanks|name|venue|choose|"
+            +"open|camera|phone|continue|wait|what|who|write|print|draft|notice|undo|the|is|it|um+|uh+|hmm+)(?: |$)");
+    private static final String PERSON="[\\p{L}\\p{M}’'\\-]+(?: +[\\p{L}\\p{M}’'\\-]+){0,2}?";
+    private static final Pattern NAMES=Pattern.compile("^("+PERSON+")\\s+(?:आणि|किंवा|और|या|and|or)\\s+"
+            +"("+PERSON+")(?=[,।.!]|$|\\s+(?:ही|हे|या|दोन्ही|दोन|दो|इन|as|are|for|show|on|two|पर्याय|नावं)\\s)",Pattern.CASE_INSENSITIVE);
+
+    private static Field field(String s) {
+        if (s.matches(".*(?:स्थळ|ठिकाण|स्थान|जगह|\\b(?:venue|location)\\b).*")) return Field.VENUE;
+        if (s.matches(".*(?:समन्वयक|संयोजक|\\bcoordinator\\b).*")) return Field.COORDINATOR;
+        if (s.matches(".*(?:संपर्क|\\bcontact\\b).*")) return Field.CONTACT;
+        if (s.matches(".*(?:नाव|नाम|\\bname[s]?\\b).*")) return Field.NAME;
+        return null;
+    }
+    static String displayValue(String words,String draft) {
+        String s=NoticeChecks.normal(words);
+        if (!s.matches(".*(?:दाखव|दिखा|\\bshow\\b).*")
+                || !s.matches(".*(?:फक्त|मोठं|सिर्फ|केवल|बड़ा|\\b(?:only|just|large)\\b).*")
+                || s.matches(".*(?:आणि|और|वेळ|समय|\\b(?:and|time)\\b).*")
+                || DECLINE.matcher(s).find() || REQUEST.matcher(s).find() || refersToInput(s)) return "";
+        Field field=field(s);
+        Slot value=field==null?null:uniqueSlot(field,draft,false);
+        return value==null?"":value.value();
+    }
+    static boolean requestsReadback(String words) {
+        String s=NoticeChecks.normal(words);
+        return (field(s)!=null || s.matches(".*(?:वेळ|समय|\\btime\\b).*"))
+                && s.matches(".*(?:सांगा|दाखव|वाचून|बताओ|सुनाओ|दिखा|\\b(?:read|show|repeat)\\b).*")
+                && !REQUEST.matcher(s).find() && !refersToInput(s) && !NoticeSession.correcting(words);
+    }
+    static Request request(String words) {
+        String s=NoticeChecks.normal(words);
+        if (DECLINE.matcher(s).find()) return null;
+        Field field=field(s);
+        if (field==null) return null;
+        boolean change=REQUEST.matcher(s).find();
+        if (PHOTO.matcher(s).find()) return change ? new Request(field,Source.PHOTO) : null;
+        if (INK.matcher(s).find()) return change ? new Request(field,Source.INK) : null;
+        if (CHOICE.matcher(s).find()) return new Request(field,Source.CHOICE);
+        if (field!=Field.VENUE && (ASK_NAME.matcher(s).find()
+                || s.matches(".*(?:नाव (?:बदलूया|बदला|बदलायचंय|भरायचंय|सांगतो|सांगते|(?:बदलायचं|भरायचं) आहे)|"
+                +"नाम (?:बदलना है|बदलो|बताता हूँ|बताती हूँ)|\\b(?:change|fill in|set|update) (?:the )?(?:coordinator(?:'s)? |contact )?name)[.!।]*")))
+            return new Request(field,Source.SPEECH);
+        return null;
+    }
+
+    static boolean refersToInput(String s) {
+        return PHOTO.matcher(s).find() || INK.matcher(s).find() || CHOICE.matcher(s).find()
+                || ASK_NAME.matcher(s).find();
+    }
+    static boolean usesPreviousValue(String s) {
+        return REQUEST.matcher(s).find() && s.matches(".*(?:दिसल|फोटोतल|फोटोवर|निवडलेल|लिहिलेल|"
+                +"लिखा हुआ|चुना हुआ|\\b(?:from the photo|selected|picked|wrote|handwritten)\\b).*");
+    }
+    static boolean requestsCamera(String s) {
+        return !DECLINE.matcher(s).find() && s.matches(".*(?:कॅमेरा उघड|कैमरा खोल|फोटो (?:घ्या|काढा|लो)|"
+                +"\\b(?:open (?:the )?camera|take (?:a )?(?:photo|picture))\\b).*");
+    }
+    static boolean requestsPad(String s) {
+        return !DECLINE.matcher(s).find() && s.matches(".*(?:पाटी उघड|पॅड उघड|पैड खोल|"
+                +"\\bopen (?:the )?(?:handwriting|writing) pad\\b).*");
+    }
+
+    static String name(String text) {
+        String value=text.trim().replaceFirst("[.!।]+$","").trim();
+        if (value.isEmpty() || value.length()>64 || !WORDS.matcher(value).matches()
+                || COMMAND.matcher(value).find() || refersToInput(NoticeChecks.normal(value)) || SigningGuide.requestsLanguage(value)
+                || NoticeSession.explicitIssue(value) || NoticeSession.signatureAnswer(value)!=null
+                || NoticeSession.sendRequest(value) || NoticeSession.cancelsInput(value)
+                || NoticeSession.asksForNewDraft(value) || NoticeSession.correcting(value)) return "";
+        return value;
+    }
+
+    // Preserve the caller's script and ordering when the model transliterates the buttons.
+    static String[] options(String words) {
+        Matcher pair=NAMES.matcher(words.trim());
+        if (!pair.find() || !CHOICE.matcher(NoticeChecks.normal(words)).find()) return null;
+        String first=name(pair.group(1)), second=name(pair.group(2));
+        if (first.isEmpty() || second.isEmpty() || first.equalsIgnoreCase(second)) return null;
+        return new String[]{first,second};
+    }
+
+    private static Slot uniqueSlot(Field target,String text,boolean photo) {
+        Slot found=null;
+        for (Field field:Field.values()) {
+            if (field!=target && !(target==Field.NAME && field.key.equals("name"))) continue;
+            Matcher slot=(photo?field.photoSlot:field.slot).matcher(text);
+            while (slot.find()) {
+                if (found!=null) return MULTIPLE;
+                String value=slot.group(2).trim();
+                if (value.isEmpty() || value.length()>90) return null;
+                found=new Slot(slot.group(1),value);
+            }
+        }
+        return found;
+    }
+
+    static Edit edit(Request request,String draft,String input) {
+        if (request==null || input.isEmpty() || input.contains("[?]")) return null;
+        Field field=request.field();
+        String value=input;
+        if (request.source()==Source.PHOTO) {
+            Slot photographed=uniqueSlot(field,input,true);
+            if (photographed==MULTIPLE) return null;
+            if (photographed!=null) value=photographed.value();
+            else if (input.contains("\n") || input.contains(":") || input.contains("：")) return null;
+        }
+        value=name(value);
+        if (value.isEmpty()) return null;
+        Slot original=uniqueSlot(field,draft,false);
+        // In prose or a notice with multiple possible destinations, constrain the model's
+        // next write to the confirmed value but let it clarify the exact passage first.
+        if (original==null || !WORDS.matcher(original.value()).matches())
+            return new Edit(field.key,value,"","",original==MULTIPLE);
+        if (original.value().equals(value)) return null;
+        String old=original.label()+original.value();
+        if (draft.indexOf(old)!=draft.lastIndexOf(old)) return new Edit(field.key,value,"","",true);
+        return new Edit(field.key,value,old,original.label()+value,false);
+    }
+}

@@ -20,8 +20,11 @@ final class NoticeChecks {
     private static final Pattern FLAT=Pattern.compile("(?:फ्लॅट|फ्लैट|flat|सदनिका|unit)\\s*(?:no\\.?|number|क्रमांक|नंबर|क्र\\.?)?\\s*[:#-]?\\s*([a-z]?\\s*[-/]?\\s*\\d+[a-z]?)");
     private static final Pattern MONEY=Pattern.compile("(?:(?:₹|(?<![\\p{L}\\p{M}\\d])(?:rs\\.?|inr|रुपये|रु\\.?))\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)|"
             +"(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s*(?:rupees|रुपये|रुपयां|रु\\.|/-))");
-    private static final Pattern LABEL=Pattern.compile("(?:नाव|नाम|name|venue|स्थळ|ठिकाण|जगह)\\s*(?:is |to |हे |है |: *)?([\\p{L}\\p{M}]+(?: +[\\p{L}\\p{M}]+){0,4})");
-    private static final Pattern TO=Pattern.compile("\\s+(?:नाही|नहीं|नही|ऐवजी|च्या जागी|की जगह|to|instead use|rather)[,،]?\\s+");
+    private static final Pattern LABEL=Pattern.compile(LEFT+"(नाव|नाम|name|venue|स्थळ|ठिकाण|जगह)"
+            +"(?:\\s*[:：]\\s*|\\s+(?:(?:is|to|हे|है)\\s+)?)(\\p{L}[\\p{L}\\p{M}]*(?: +[\\p{L}\\p{M}]+){0,4})");
+    private static final Pattern TO=Pattern.compile("\\s+(?:नाही|नहीं|नही|नको|ऐवजी|च्या जागी|की जगह|to|instead use|rather)[,،.!।]?\\s+");
+    private static final Pattern TIME_POSSESSIVE=Pattern.compile(LEFT+"("+HOUR+")\\s*ची\\s+वेळ"+RIGHT);
+    private static final Pattern CLOCK_TOKEN=Pattern.compile("(?<![\\p{Nd}:])[0-9०-९]{1,2}:[0-9०-९]{2}(?![\\p{Nd}:])");
     private static final Pattern CONTEXT=Pattern.compile("वेळ|समय|वाज|बजे|मीटिंग|बैठक|\\b(?:time|at|meeting|pm|am|o'clock)\\b");
     private static final Pattern ASK=Pattern.compile("\\?|दाखव|दिखाओ|किती|कधी|कब|कौन|क्या|\\b(?:show|when|what|which|read|history)\\b");
     private static final Pattern EDIT=Pattern.compile("करा|कर दीजिए|कर दो|ठेवा|बदला|ऐवजी|की जगह|\\b(?:make|change|replace|instead|correct|move|shift|update)\\b");
@@ -29,25 +32,45 @@ final class NoticeChecks {
     private static final Pattern OR=Pattern.compile("\\s+(?:की(?!\\s+जगह(?![\\p{L}\\p{M}]))|किंवा|या|or)\\s+");
     private static final Pattern TARGETED=Pattern.compile("पहिल[ीाे]|दुसर[ीाे]|तिसर[ीाे]|चौथ[ीाे]|ओळ|लाइन|पंक्ति|फक्त\\s+इथ|सिर्फ\\s+यहाँ|\\b(first|second|third|line|paragraph|only\\s+(?:the|in|that))\\b");
     static boolean proposesEdit(String text) { return EDIT.matcher(normal(text)).find(); }
-    // Narrow fallback for the case where Duplex continues reading the old time.
-    // Require both hours in the final utterance and identical matching clock tokens across the draft.
+    private static String timeSpeech(String s) {
+        return TIME_POSSESSIVE.matcher(s).replaceAll("$1 वाजता");
+    }
+    private String supersededTime;
+    boolean isExplicitClockChange(String draft,String words) {
+        String s=timeSpeech(normal(words));
+        String[] halves=TO.split(s);
+        if (halves.length!=2 || !TIME.matcher(halves[0]).find() || !TIME.matcher(halves[1]).find()
+                || !CONTEXT.matcher(s).find() || !EDIT.matcher(s).find()) return false;
+        // Check a copy. A late, conflicting or unclear voice transcript must not
+        // change the real pending corrections or grant any edit permission.
+        NoticeChecks trial=restore(json().toString());
+        return trial.listen(words,draft,true) && trial.exactTimeEdit(draft,words)!=null;
+    }
+    // Only edit a single unambiguous meeting time. A stated old time must match the draft.
     String[] exactTimeEdit(String draft,String words) {
         if (!unresolved || alternatives!=null || pending.size()!=1 || !pending.containsKey("time")
                 || !issue.isEmpty() || !words.equals(instruction)) return null;
-        String s=normal(words);
+        String s=timeSpeech(normal(words));
         if (ASK.matcher(s).find() || OR.matcher(s).find() || TARGETED.matcher(s).find()
                 || s.matches(".*(?:नका|रद्द|थांब|मत |stop|wait|don't|cancel| and | आणि | और ).*")) return null;
         String[] halves=TO.split(s);
-        if (halves.length!=2) return null;
+        if (halves.length>2) return null;
         List<String> times=facts(draft).get("time");
         if (times==null || times.isEmpty()) return null;
-        Matcher from=TIME.matcher(halves[0]),to=TIME.matcher(halves[1]);
+        Matcher to=TIME.matcher(halves[halves.length-1]);
         String target=pending.get("time"),old=times.get(0);
         for (String t:times) if (!matches(t,old) && !matches(old,t)) return null;
-        if (!from.find() || !matches(clock(from),old) || from.find()
-                || !to.find() || !matches(clock(to),target) || to.find()) return null;
+        if (halves.length==2) {
+            Matcher from=TIME.matcher(halves[0]);
+            if (from.find()) {
+                String stated=clock(from);
+                if (!matches(stated,old) && (supersededTime==null || !matches(stated,supersededTime))) return null;
+                if (from.find()) return null;
+            } else if (!CONTEXT.matcher(halves[0]).find()) return null;
+        } else if (!EDIT.matcher(s).find() || !CONTEXT.matcher(s).find()) return null;
+        if (!to.find() || !matches(clock(to),target) || to.find()) return null;
         if (old.contains(" ") && !target.endsWith(old.substring(old.indexOf(' ')))) return null;
-        Matcher token=Pattern.compile("(?<!\\p{Nd})[0-9०-९]{1,2}:[0-9०-९]{2}(?!\\p{Nd})").matcher(draft);
+        Matcher token=CLOCK_TOKEN.matcher(draft);
         String original=null;
         int count=0;
         while (token.find()) {
@@ -57,9 +80,22 @@ final class NoticeChecks {
             else if (!original.equals(found)) return null;
             count++;
         }
-        if (original==null) return null;
+        if (original==null) {
+            // A clock can also be written in words. Keep its period and suffix in place.
+            Matcher spelled=TIME.matcher(draft.toLowerCase(Locale.ROOT));
+            while (spelled.find()) {
+                if (spelled.group(1)==null && spelled.group(2)==null && spelled.group(5)==null && spelled.group(6)==null) continue;
+                if (!matches(clock(spelled),old) || spelled.group(4)!=null) return null;
+                int start=spelled.group(2)==null ? spelled.start(3) : spelled.start(2);
+                String found=draft.substring(start,spelled.end(3));
+                if (original!=null && !original.equals(found)) return null;
+                original=found;
+                count++;
+            }
+        }
+        if (original==null || count!=times.size() || draft.split(Pattern.quote(original),-1).length!=count+1) return null;
         String replacement=target.split(" ")[0];
-        if (original.charAt(0)>='०') {
+        if (original.charAt(0)>='\u0900' && original.charAt(0)<='\u097f') {
             StringBuilder local=new StringBuilder();
             for (char ch:replacement.toCharArray()) local.append(Character.isDigit(ch)?(char)('०'+ch-'0'):ch);
             replacement=local.toString();
@@ -139,6 +175,12 @@ final class NoticeChecks {
     }
     boolean mayKeep() { return issue.isEmpty() && alternatives==null && !pending.isEmpty(); }
     boolean hasPendingChange() { return unresolved && !pending.isEmpty(); }
+    void requireDetail(NoticeDetail.Edit edit) {
+        pending.put(edit.key(),normal(edit.value()));
+        replaced.remove(edit.key());
+        if (pending.size()==1) instruction="Caller confirmed "+edit.key()+" = "+edit.value();
+        unresolved=true;
+    }
     boolean protectsValue(String kind,String proposed,String draft) {
         String locked=expected.get(kind);
         if (locked==null || proposed.trim().isEmpty() || !contains(kind,locked,draft,facts(draft))) return false;
@@ -148,7 +190,7 @@ final class NoticeChecks {
     }
     // Record only caller-supplied values. Never treat assistant output as confirmation.
     boolean listen(String words,String draft,boolean explicit) {
-        String s=normal(words);
+        String s=timeSpeech(normal(words));
         if (s.isEmpty()) return false;
         Map<String,List<String>> existing=facts(draft), spoken=facts(s);
         if (alternatives!=null) {
@@ -175,13 +217,13 @@ final class NoticeChecks {
                 add(spoken,kind,numeric.group(1).replaceAll("[,-]",""));
         }
         SpokenEdit substitution=editing?SpokenEdit.from(words):null;
-        if (editing) {
+        if (editing && !NoticeDetail.refersToInput(s)) {
             Matcher label=LABEL.matcher(substitution==null?s:normal(substitution.old()));
             if (label.find()) {
-                String kind=label.group().matches("^(?:नाव|नाम|name).*")?"name":"venue";
-                String candidate=substitution!=null?normal(substitution.replacement()):halves.length>1?tail:label.group(1);
+                String kind=label.group(1).matches("नाव|नाम|name")?"name":"venue";
+                String candidate=substitution!=null?normal(substitution.replacement()):halves.length>1?tail:label.group(2);
                 String value=candidate.split(" (?:करा|बदला|ठेवा|कर |कीजिए|लिहा|लिखिए|लिखो|करें|रखो|रखिए|आहे|and |और |आणि )|[.!।,]")[0].trim();
-                if (!value.isEmpty() && value.length()<65 && !value.matches("बदला|बदल|change|बदलना|बदल दो|दुरुस्त"))
+                if (!value.isEmpty() && value.length()<65 && !value.matches("बदल.*|change|दुरुस्त|करा|ठेवा|लिहा|स्क्रीनवर.*|म्हणून.*|आता.*"))
                     add(spoken,kind,value);
             }
         }
@@ -207,7 +249,9 @@ final class NoticeChecks {
                 }
                 continue;
             }
+            if (kind.equals("time")) supersededTime=pending.get("time");
             pending.put(kind,value);
+            replaced.remove(kind);
             if (!localTarget) {
                 String oldValue=null;
                 if (e.getValue().size()>=2) {
@@ -215,7 +259,7 @@ final class NoticeChecks {
                     if (kind.equals("time")) oldValue=timeWithPeriod(oldValue,single(existing,kind));
                 } else if (halves.length>1 && (kind.equals("name") || kind.equals("venue"))) {
                     Matcher m=LABEL.matcher(halves[0]);
-                    if (m.find()) oldValue=m.group(1).trim();
+                    if (m.find()) oldValue=m.group(2).trim();
                 } else if (existing.containsKey(kind) && !existing.get(kind).isEmpty()) {
                     List<String> orig=existing.get(kind);
                     boolean uniform=true;
@@ -251,9 +295,10 @@ final class NoticeChecks {
     String answer(String words) {
         if (alternatives==null) return "";
         String s=normal(words).replaceAll("[.!।]$","");
-        if (s.contains("?") || OR.matcher(s).find()) return "";
-        if (s.matches("पहिला|पहिलं|पहली|पहले वाला|पहला|first|the first one")) return alternatives[0];
-        if (s.matches("दुसरा|दुसरं|दूसरा|दूसरी|दुसरी|second|the second one")) return alternatives[1];
+        if (s.contains("?") || OR.matcher(s).find() || NoticeSession.cancelsInput(s)
+                || s.matches(".*(?:नको|नाही|नका|नहीं|नही|मत |\\b(?:no|not|neither|don't|don’t)\\b).*")) return "";
+        if (s.matches("(?:पहिला|पहिलं|पहिली|पहली|पहले वाला|पहला|first|the first one)(?: पर्याय| option| वाला)?|option 1|पर्याय 1")) return alternatives[0];
+        if (s.matches("(?:दुसरा|दुसरं|दूसरा|दूसरी|दुसरी|second|the second one)(?: पर्याय| option| वाला)?|option 2|पर्याय 2")) return alternatives[1];
         var parsed=facts(s);
         if (field.equals("time") && !parsed.containsKey("time")) {
             Matcher t=TIME.matcher(s);
@@ -294,15 +339,21 @@ final class NoticeChecks {
         }
         issue="";
     }
-    void keep() { unresolved=false; targeted=false; pending.clear(); replaced.clear(); alternatives=null; issue=""; instruction="Keep current draft"; }
+    void keep() { unresolved=false; targeted=false; pending.clear(); replaced.clear(); supersededTime=null; alternatives=null; issue=""; instruction="Keep current draft"; }
     String check(String proposed,boolean offer) { return check(proposed,offer,""); }
     String check(String proposed,boolean offer,String before) {
+        return check(proposed,offer,before,null);
+    }
+    String check(String proposed,boolean offer,String before,String changedField) {
         if (alternatives!=null) return "Resolve the displayed alternatives first.";
         Map<String,List<String>> actual=facts(proposed);
         Map<String,String> all=new LinkedHashMap<>(expected);
         all.putAll(pending);
         for (var entry:all.entrySet()) {
             String kind=entry.getKey(),value=entry.getValue();
+            // A constrained one-field edit cannot satisfy a separate pending correction.
+            // Keep that correction outstanding and continue enforcing it at approval.
+            if (changedField!=null && !changedField.equals(kind) && pending.containsKey(kind)) continue;
             String candidate=single(actual,kind);
             boolean matches=contains(kind,value,proposed,actual);
             if (matches && pending.containsKey(kind) && !targeted) {
@@ -332,7 +383,17 @@ final class NoticeChecks {
         return "";
     }
     NoticeChecks applied(String before,String next,String latest) {
+        return applied(before,next,latest,null);
+    }
+    NoticeChecks applied(String before,String next,String latest,String changedField) {
         NoticeChecks result=restore(json().toString());
+        if (changedField!=null && result.pending.size()>1) {
+            result.expected.put(changedField,result.pending.remove(changedField));
+            result.replaced.remove(changedField);
+            result.previous=before;
+            result.unresolved=true;
+            return result;
+        }
         result.expected.putAll(pending);
         result.pending.clear();
         result.replaced.clear();
@@ -371,6 +432,14 @@ final class NoticeChecks {
             c.field=o.optString("field");
             JSONArray options=o.optJSONArray("options");
             if (options!=null && options.length()==2) c.alternatives=new String[]{options.getString(0),options.getString(1)};
+            // Older drafts could treat an inflection or an instruction as a required name or venue.
+            for (String kind:new String[]{"name","venue"}) {
+                String value=c.pending.get(kind);
+                if (value==null || !value.matches("\\p{M}.*|(?:दिसलं|म्हणून|स्क्रीनवर|समन्वयक म्हणून|कागदावर|बदलूया)(?: .*|$)")) continue;
+                c.pending.remove(kind);
+                c.replaced.remove(kind);
+                if (c.pending.isEmpty() && c.issue.isEmpty() && c.alternatives==null) c.unresolved=false;
+            }
         } catch (JSONException e) { c.unresolved=true; c.issue="Could not read draft checks. Review the details again."; }
         return c;
     }

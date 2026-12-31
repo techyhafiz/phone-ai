@@ -29,8 +29,22 @@ record SpokenEdit(String old, String replacement, boolean all) {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern CLOCK_UNIT=Pattern.compile("\\s+(?:वाजता|वाजले|बजे)$");
     private static final String WORD="[\\p{L}\\p{M}\\p{N}]";
+    private static final Pattern APPEND=Pattern.compile("^(?:शेवटी (?:एक )?ओळ (?:घाला|जोडा|लिहा)"
+            +"|नोटीस\\s*मध्ये (?:आणखी |अजून )?(?:लिहा|जोडा)"
+            +"|अंत में (?:एक )?(?:लाइन |पंक्ति )?(?:लिखो|जोड़ो|लिखिए)"
+            +"|(?:please )?add (?:a |one )?line at the end)[,.:। ]+(.+)$",Pattern.CASE_INSENSITIVE);
 
     record Match(String exactOld, String updated, boolean ambiguous) {}
+
+    static String dictatedLine(String speech) {
+        Matcher append=APPEND.matcher(speech.trim());
+        if (!append.matches()) return "";
+        String line=clean(append.group(1));
+        if (line.length()<2 || line.length()>320 || line.contains("?") || COMPOUND.matcher(line).find()
+                || NoticeDetail.refersToInput(NoticeChecks.normal(line)) || NoticeSession.explicitIssue(line)
+                || NoticeSession.cancelsInput(line) || NoticeSession.sendRequest(line)) return "";
+        return line;
+    }
 
     static SpokenEdit from(String speech) {
         String text=speech.trim().replaceFirst("(?i)^(?:actually|no|नाही|नहीं|नही)\\s*,\\s*","");
