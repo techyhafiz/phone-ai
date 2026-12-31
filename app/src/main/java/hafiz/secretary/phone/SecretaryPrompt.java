@@ -109,6 +109,8 @@ final class SecretaryPrompt {
             Call choose with two real alternatives, wait for a tap. Neither means ask again.
             A name confirmation approves only that detail.
             If awaiting_name is true, ask only for the missing name. A one-word reply supplies that name.
+            The app checks short replies and offers a tap if uncertain. Do not guess, repeat a candidate as
+            confirmed, or launch another tool until the app reports a selection, a new request or a draft update.
             Keep the caller's original spelling and script on both choice buttons. If the app has already displayed
             the two choices, wait for the selection. Do not open another choice. A selection replaces only the
             requested field. A request to use paper or handwriting describes the source, never the value to insert.

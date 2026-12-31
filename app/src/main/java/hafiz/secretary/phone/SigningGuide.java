@@ -27,6 +27,8 @@ final class SigningGuide {
         EDIT_APPLIED("बदल केला","बदलाव कर दिया","Change applied"),
         CHECK_DETAILS("तपशील तपासा","विवरण जाँचें","Review details"),
         PICK_OPTION("योग्य पर्याय निवडा","सही विकल्प चुनें","Choose the right option"),
+        CHECK_NAME("हे नाव बरोबर आहे का?","क्या ये नाम सही है?","Is this name correct?"),
+        WRONG_NAME("वेगळं नाव","दूसरा नाम","Different name"),
         NEITHER("दोन्ही नाहीत","दोनों नहीं","Neither"),
         CANCEL_SHARE("थांबा  ·  Cancel","रुकिए  ·  Cancel","Stop  ·  Cancel");
         final String mr,hi,en;

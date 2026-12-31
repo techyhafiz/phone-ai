@@ -3,6 +3,7 @@ package hafiz.secretary.phone;
 import android.graphics.*;
 import android.view.*;
 import android.widget.*;
+import com.google.mlkit.vision.digitalink.recognition.Ink;
 import java.io.ByteArrayOutputStream;
 
 /** Short input for a live call. Ink stays in memory and is independent of the signature. */
@@ -16,6 +17,7 @@ final class WordEntry extends LinearLayout {
     private final TextView title;
     private final LinearLayout buttons;
     private final TextView exact;
+    private final TextView alternative;
     private LinearLayout penButton,eraseButton,undoButton,clearButton;
     private boolean waiting,bgProcessing,erasing;
     private int seconds,nextScan,activeScan,bgScan;
@@ -56,6 +58,15 @@ final class WordEntry extends LinearLayout {
         exact.setAutoSizeTextTypeUniformWithConfiguration(16,38,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         paper.addView(exact,new FrameLayout.LayoutParams(Page.FILL,Page.FILL));
         addView(paper,a.grow(Page.FILL,0));
+        alternative=a.center("",22,a.ink,true);
+        alternative.setBackground(a.shape(Page.WHITE,18));
+        alternative.setVisibility(GONE);
+        alternative.setOnClickListener(v -> {
+            String previous=exact.getText().toString();
+            exact.setText(alternative.getText());
+            alternative.setText(previous);
+        });
+        addView(alternative,a.size(Page.FILL,56));
         buttons=a.row();
         buttons.setGravity(Gravity.CENTER);
         addView(buttons,a.size(Page.FILL,76));
@@ -108,6 +119,7 @@ final class WordEntry extends LinearLayout {
     }
     private void drawMode() {
         exact.setVisibility(GONE);
+        alternative.setVisibility(GONE);
         pad.setVisibility(VISIBLE);
         beam.stop();
         bgReadyBar.setVisibility(GONE);
@@ -167,6 +179,28 @@ final class WordEntry extends LinearLayout {
     }
     boolean scanning() { return waiting && beam.getVisibility()==VISIBLE; }
     boolean hasInput() { return pad.hasStrokes() || exact.getVisibility()==VISIBLE; }
+    Ink strokes() {
+        if (pad.history.isEmpty() || pad.history.size()>160) return null;
+        Ink.Builder strokes=Ink.builder();
+        float[] point=new float[2];
+        int remaining=8192;
+        for (Stroke stroke:pad.history) {
+            // White eraser strokes must never bring back a discarded letter.
+            if (stroke.erase) return null;
+            PathMeasure measure=new PathMeasure(stroke.path,false);
+            float length=measure.getLength();
+            int steps=Math.max(1,(int)Math.ceil(length/Math.max(1f,pad.pen.getStrokeWidth()/3)));
+            if (steps>=remaining) return null;
+            remaining-=steps+1;
+            var builder=Ink.Stroke.builder();
+            for (int i=0;i<=steps;i++) {
+                if (!measure.getPosTan(i*length/steps,point,null)) return null;
+                builder.addPoint(Ink.Point.create(point[0],point[1]));
+            }
+            strokes.addStroke(builder.build());
+        }
+        return strokes.build();
+    }
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(countdown);
         beam.stop();
@@ -202,6 +236,9 @@ final class WordEntry extends LinearLayout {
     void delayed() { if (waiting) title.setText(R.string.word_pad_delayed); }
     void recognized(String text) { recognized(activeScan,text); }
     void recognized(int scanId,String text) {
+        recognized(scanId,text,"");
+    }
+    void recognized(int scanId,String text,String other) {
         if (bgProcessing && scanId==bgScan && scanId!=activeScan) {
             bgProcessing=false;
             bgScan=0;
@@ -223,6 +260,10 @@ final class WordEntry extends LinearLayout {
             return;
         }
         exact.setText(text);
+        if (!other.isEmpty() && !other.equalsIgnoreCase(text)) {
+            alternative.setText(other);
+            alternative.setVisibility(VISIBLE);
+        } else alternative.setVisibility(GONE);
         confirmWord();
     }
 
@@ -364,13 +405,25 @@ final class WordEntry extends LinearLayout {
             // A completely erased pad must never initiate an OCR request.
             int[] row=new int[image.getWidth()];
             int dark=0,minimum=(int)(pen.getStrokeWidth()*pen.getStrokeWidth()*2);
-            for (int y=0;y<image.getHeight() && dark<minimum;y++) {
+            int left=image.getWidth(),right=0,top=image.getHeight(),bottom=0;
+            for (int y=0;y<image.getHeight();y++) {
                 image.getPixels(row,0,row.length,0,y,row.length,1);
-                for (int pixel:row) if (Color.red(pixel)<150) dark++;
+                for (int x=0;x<row.length;x++) if (Color.red(row[x])<150) {
+                    dark++;
+                    left=Math.min(left,x);
+                    right=Math.max(right,x);
+                    top=Math.min(top,y);
+                    bottom=y;
+                }
             }
             if (dark<minimum) { image.recycle(); return null; }
+            // Keep the entire written bounding box including detached dots and vowel marks.
+            int x=Math.max(0,left-margin), y=Math.max(0,top-margin);
+            Bitmap crop=Bitmap.createBitmap(image,x,y,Math.min(image.getWidth(),right+margin+1)-x,
+                    Math.min(image.getHeight(),bottom+margin+1)-y);
             ByteArrayOutputStream data=new ByteArrayOutputStream();
-            boolean success=image.compress(Bitmap.CompressFormat.JPEG,95,data);
+            boolean success=crop.compress(Bitmap.CompressFormat.JPEG,97,data);
+            if (crop!=image) crop.recycle();
             image.recycle();
             return success ? data.toByteArray() : null;
         }

@@ -222,6 +222,26 @@ final class NoticeSession {
     boolean expectsPhoto() {
         return detailRequest!=null && detailRequest.source()==NoticeDetail.Source.PHOTO;
     }
+    NoticeDetail.Request photoRequest() { return expectsPhoto() ? detailRequest : null; }
+    boolean beginNameChoice() {
+        if (!expectsName()) return false;
+        detailRequest=new NoticeDetail.Request(detailRequest.field(),NoticeDetail.Source.CHOICE);
+        waitingChoice=true;
+        clearListening();
+        revoke();
+        return true;
+    }
+    boolean retryNameChoice() {
+        if (!waitingChoice || !expectsOptions() || !detailRequest.field().key.equals("name")) return false;
+        detailRequest=new NoticeDetail.Request(detailRequest.field(),NoticeDetail.Source.SPEECH);
+        detailUntil=SystemClock.elapsedRealtime()+NAME_ANSWER_MS;
+        waitingChoice=false;
+        reviewAt=-1;
+        consumedEditPermit=editPermit;
+        clearListening();
+        revoke();
+        return true;
+    }
     NoticeDetail.Edit detailEdit() { return detailEdit; }
     String displayOnly() { return displayOnly; }
     private boolean needsDetailClarification() {

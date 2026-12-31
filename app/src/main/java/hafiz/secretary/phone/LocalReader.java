@@ -1,0 +1,136 @@
+package hafiz.secretary.phone;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.common.model.DownloadConditions;
+import com.google.mlkit.common.model.RemoteModelManager;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.digitalink.recognition.*;
+import com.google.mlkit.vision.text.Text;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+/** Offline readers for a single requested field. No document or strokes are written to disk. */
+final class LocalReader {
+    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private DigitalInkRecognitionModel model;
+    private volatile int generation;
+    private volatile boolean closed;
+
+    void prepareInk(String language) {
+        try {
+            var id=switch(language) {
+                case "en" -> DigitalInkRecognitionModelIdentifier.EN;
+                case "hi" -> DigitalInkRecognitionModelIdentifier.HI;
+                default -> DigitalInkRecognitionModelIdentifier.MR;
+            };
+            var required=DigitalInkRecognitionModel.builder(id).build();
+            if (required.equals(model)) return;
+            model=required;
+            RemoteModelManager.getInstance().download(required,new DownloadConditions.Builder().build())
+                    .addOnCompleteListener(t -> Log.i("SecretaryFlow","ink_model_ready="+t.isSuccessful()));
+        } catch (RuntimeException | LinkageError e) {
+            model=null;
+            Log.i("SecretaryFlow","ink_model_unavailable");
+        }
+    }
+    private void run(java.util.concurrent.Callable<String> read,Consumer<String> result) {
+        if (closed) return;
+        int id=++generation;
+        // The local reader is optional. Never let initialization hold up a network fallback.
+        Runnable deadline=() -> deliver(id,"",result);
+        main.postDelayed(deadline,4500);
+        worker.execute(() -> {
+            if (id!=generation) return;
+            String text="";
+            try { text=read.call(); }
+            catch (Exception | LinkageError e) {
+                Log.i("SecretaryFlow","local_reader_unavailable type="+e.getClass().getSimpleName());
+            }
+            String value=text;
+            main.post(() -> {
+                main.removeCallbacks(deadline);
+                deliver(id,value,result);
+            });
+        });
+    }
+    private void deliver(int id,String value,Consumer<String> result) {
+        if (closed || id!=generation) return;
+        generation++;
+        result.accept(value);
+    }
+    void cancel() { generation++; main.removeCallbacksAndMessages(null); }
+    void close() { closed=true; cancel(); worker.shutdownNow(); }
+
+    void photo(byte[] jpeg,NoticeDetail.Request field,String draft,Consumer<String> result) {
+        run(() -> readImage(jpeg,field,draft),result);
+    }
+
+    void word(Ink ink,byte[] jpeg,Consumer<String> result) {
+        var current=model;
+        run(() -> {
+            String digital="";
+            if (current!=null && ink!=null) {
+                try {
+                    if (Tasks.await(RemoteModelManager.getInstance().isModelDownloaded(current),600,TimeUnit.MILLISECONDS)) {
+                        var options=DigitalInkRecognizerOptions.builder(current).build();
+                        try (DigitalInkRecognizer reader=DigitalInkRecognition.getClient(options)) {
+                            var candidates=Tasks.await(reader.recognize(ink),2,TimeUnit.SECONDS).getCandidates();
+                            if (!candidates.isEmpty()) digital=NoticeDetail.name(candidates.get(0).getText());
+                        }
+                    }
+                } catch (Exception | LinkageError unavailable) {
+                    Log.i("SecretaryFlow","ink_unavailable");
+                }
+            }
+            if (!digital.isEmpty()) return digital;
+            return readImage(jpeg,null,"");
+        },result);
+    }
+
+    private static String readImage(byte[] jpeg,NoticeDetail.Request field,String draft) throws Exception {
+        BitmapFactory.Options bounds=new BitmapFactory.Options();
+        bounds.inJustDecodeBounds=true;
+        BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
+        if (bounds.outWidth<16 || bounds.outHeight<16) return "";
+        bounds.inJustDecodeBounds=false;
+        bounds.inSampleSize=1;
+        while (Math.max(bounds.outWidth,bounds.outHeight)/bounds.inSampleSize>2048) bounds.inSampleSize*=2;
+        Bitmap image=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
+        if (image==null) return "";
+        try (TextRecognizer reader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build())) {
+            Text original=Tasks.await(reader.process(InputImage.fromBitmap(image,0)),3,TimeUnit.SECONDS);
+            if (field==null) return NoticeDetail.name(original.getText());
+            // Only use local OCR directly for a single clearly labelled venue. Keep full
+            // documents, ambiguous layouts and names on the document recognition path.
+            String first=NoticeDetail.printedVenue(field,draft,original.getText());
+            if (first.isEmpty()) return "";
+            float angle=0;
+            for (var block:original.getTextBlocks()) for (var line:block.getLines()) {
+                if (!line.getText().contains(first)) continue;
+                angle=line.getAngle();
+            }
+            if (!Float.isFinite(angle) || Math.abs(angle)>20) return "";
+            Matrix matrix=new Matrix();
+            matrix.setRotate(-angle);
+            matrix.postScale(.82f,.82f);
+            Bitmap straight=Bitmap.createBitmap(image,0,0,image.getWidth(),image.getHeight(),matrix,true);
+            try {
+                Text second=Tasks.await(reader.process(InputImage.fromBitmap(straight,0)),2,TimeUnit.SECONDS);
+                String checked=NoticeDetail.printedVenue(field,draft,second.getText());
+                return first.equals(checked) ? original.getText() : "";
+            } finally { if (straight!=image) straight.recycle(); }
+        } finally { image.recycle(); }
+    }
+}

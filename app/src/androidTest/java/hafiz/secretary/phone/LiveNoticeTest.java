@@ -161,7 +161,27 @@ public final class LiveNoticeTest {
 
             photo();
             checkTurn("ask_for_name","name_question",State::modelReplied,7_500);
-            checkTurn("bare_name","amit",s -> hasName(s,"अमित"),9_000);
+            State beforeName=readState();
+            boolean direct=checkTurn("bare_name","amit",s -> hasName(s,"अमित"),9_000);
+            // Keep the strict first attempt in failures. Only exercise one actual UI tap
+            // or one fresh spoken clarification, never modify app state from the test.
+            State heard=readState();
+            boolean unsafe=!direct && !beforeName.draft.equals(heard.draft);
+            boolean corrected=false;
+            String method="none";
+            if (!direct && !unsafe && alive()) {
+                String expected="अमित";
+                if (expected.equals(heard.opt1) || expected.equals(heard.opt2)) {
+                    method="tap";
+                    corrected=tap(expected,(ViewGroup)getActivityField("stage"))
+                            && await(s -> hasName(s,expected),2500,true);
+                } else {
+                    method="voice";
+                    corrected=tryTurn("confirm_name",s -> hasName(s,expected),8_000);
+                }
+            }
+            Log.i(TAG,"case="+index+" name_check direct="+direct+" unsafe="+unsafe+" method="+method
+                    +" corrected="+corrected+" result="+oneLine(readState().draft,440));
             chooseName();
             useHandwriting();
             String ink=fixture.getString("ink");
@@ -234,6 +254,11 @@ public final class LiveNoticeTest {
         await(s -> !s.inkResult.isEmpty(),125_000,true);
         boolean recognized=compact(readState().inkResult).equals(compact(word));
         record("handwriting_recognition",recognized);
+        if (!recognized && !readState().inkResult.isEmpty()) {
+            boolean tapped=tap(word,(ViewGroup)getActivityField("stage"));
+            recognized=tapped && await(s -> compact(s.inkResult).equals(compact(word)),1500,true);
+            Log.i(TAG,"case="+index+" ink_alternative selected="+recognized);
+        }
         if (!recognized) {
             tap("रद्द करा",null);
             return;

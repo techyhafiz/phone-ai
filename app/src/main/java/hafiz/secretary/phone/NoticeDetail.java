@@ -115,6 +115,42 @@ final class NoticeDetail {
         return value;
     }
 
+    private static final Pattern STATED=Pattern.compile(
+            "^(?:नाव|नाम|(?:the )?name is)\\s+("+PERSON+")(?:\\s+(?:आहे|है))?"
+            +"(?:[.,।!\\s]+\\1)?[.,।!]*$",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
+    // During clarification the caller may restate the label followed by the name.
+    // Require an exact repeat before accepting a new value without displaying it.
+    static String repeatedName(String words) {
+        if (words.length()>160) return "";
+        Matcher m=STATED.matcher(words.trim());
+        if (!m.matches()) return "";
+        String named=name(m.group(1));
+        if (named.isEmpty()) return "";
+        String tail=words.trim().substring(m.end(1)).replaceFirst("^(?:\\s+(?:आहे|है))?[.,।!\\s]+","")
+                .replaceFirst("[.,।!]+$","").trim();
+        return named.equalsIgnoreCase(tail) ? named : "";
+    }
+    static boolean confirmName(String words,String candidate) {
+        String normalized=NoticeChecks.normal(words).replaceFirst("[.!।]+$","").trim();
+        return normalized.equals(NoticeChecks.normal(candidate))
+                || normalized.matches("हो|होय|बरोबर(?: आहे)?|हो बरोबर(?: आहे)?|हाँ|हां|सही(?: है)?|yes|correct|that's right");
+    }
+    static boolean rejectName(String words) {
+        return NoticeChecks.normal(words).replaceFirst("[.!।]+$","").trim()
+                .matches("नाही|चूक|चुकीचं|दोन्ही नाहीत|नहीं|गलत|no|neither|wrong");
+    }
+    static String[] suggestions(Object... candidates) {
+        java.util.List<String> values=new java.util.ArrayList<>(2);
+        for (Object item:candidates) {
+            if (!(item instanceof String text) || text.length()>80 || text.equalsIgnoreCase("null")) continue;
+            String value=name(text);
+            if (value.isEmpty() || values.stream().anyMatch(value::equalsIgnoreCase)) continue;
+            values.add(value);
+            if (values.size()==2) break;
+        }
+        return values.toArray(new String[0]);
+    }
+
     // Preserve the caller's script and ordering when the model transliterates the buttons.
     static String[] options(String words) {
         Matcher pair=NAMES.matcher(words.trim());
@@ -137,6 +173,13 @@ final class NoticeDetail {
             }
         }
         return found;
+    }
+
+    static String printedVenue(Request request,String draft,String input) {
+        if (request==null || request.field()!=Field.VENUE || request.source()!=Source.PHOTO
+                || input.length()>400 || !Field.VENUE.photoSlot.matcher(input).find()) return "";
+        Edit edit=edit(request,draft,input);
+        return edit==null || !edit.exact() ? "" : edit.value();
     }
 
     static Edit edit(Request request,String draft,String input) {
