@@ -219,6 +219,13 @@ final class NoticeSession {
     boolean expectsOptions() {
         return detailRequest!=null && detailRequest.source()==NoticeDetail.Source.CHOICE;
     }
+    boolean personInput() {
+        return detailRequest!=null && detailRequest.field().key.equals("name");
+    }
+    boolean holdsDetail(String text) {
+        return detailRequest!=null && !cancelsInput(text) && (NoticeDetail.aside(text)
+                || SigningGuide.languageOnly(text));
+    }
     boolean expectsPhoto() {
         return detailRequest!=null && detailRequest.source()==NoticeDetail.Source.PHOTO;
     }
@@ -312,7 +319,12 @@ final class NoticeSession {
             revoke();
             return false;
         }
-        if (next==null && expectsName() && !NoticeDetail.name(value).isEmpty()) {
+        if (holdsDetail(value)) {
+            consumedEditPermit=editPermit;
+            revoke();
+            return false;
+        }
+        if (next==null && expectsName() && !NoticeDetail.spokenName(value).isEmpty()) {
             choice="";
             revoke();
             acceptDetail(NoticeDetail.Source.SPEECH,value);
@@ -417,6 +429,9 @@ final class NoticeSession {
     }
     JSONObject snapshot() {
         return obj("latest",words,"final_transcript",new JSONArray(speech),"draft",draft,"reading_lines",numbered(),
+                "detail_target",detailRequest==null?"":detailRequest.field().name(),
+                "detail_source",detailRequest==null?"":detailRequest.source().name(),
+                "draft_revision",revision,
                 "awaiting_name",expectsName(),"edit_already_applied",editedForInput(),
                 "selected_detail",choice,"waiting_for_detail",waitingChoice,"needs_readback",needsReview(),
                 "unresolved_correction",correctionPending(),"draft_is_issued",false,
@@ -432,7 +447,11 @@ final class NoticeSession {
         if (!listening && (!words.isEmpty() || visualInput) && ticket.isEmpty())
             ticket=sessionId+"-"+(++ticketNumber);
         String instruction;
-        if (ticket.isEmpty()) instruction="No finalized words available. Wait or ask the caller to repeat.";
+        if (listening) instruction="Speech is unfinished. Wait for the caller.";
+        else if (processing!=0) instruction="Reading is in progress. If asked give progress only. Do not start again.";
+        else if (waitingCamera) instruction="Wait for the photo already requested. Do not open a second camera.";
+        else if (waitingChoice) instruction="Use the current screen. Wait for one selection or a new request. Never guess or write.";
+        else if (ticket.isEmpty()) instruction="No finalized words available. Wait or ask the caller to repeat.";
         else if (approved()) instruction=speechId>approvedAt && signatureAnswer(words)!=null
                 ? "The caller answered the signature question. Call finish now."
                 : "The draft is already approved. Ask whether to sign and wait for a separate spoken yes or no.";

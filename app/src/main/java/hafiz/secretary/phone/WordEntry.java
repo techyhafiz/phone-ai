@@ -19,7 +19,7 @@ final class WordEntry extends LinearLayout {
     private final TextView exact;
     private final TextView alternative;
     private LinearLayout penButton,eraseButton,undoButton,clearButton;
-    private boolean waiting,bgProcessing,erasing;
+    private boolean waiting,bgProcessing,erasing,swapped;
     private int seconds,nextScan,activeScan,bgScan;
     private String bgResult="";
     private final Runnable countdown=this::countDown;
@@ -62,6 +62,7 @@ final class WordEntry extends LinearLayout {
         alternative.setBackground(a.shape(Page.WHITE,18));
         alternative.setVisibility(GONE);
         alternative.setOnClickListener(v -> {
+            swapped=true;
             String previous=exact.getText().toString();
             exact.setText(alternative.getText());
             alternative.setText(previous);
@@ -131,7 +132,7 @@ final class WordEntry extends LinearLayout {
         eraseButton=button(R.drawable.ic_word_erase,"खोडा",() -> selectTool(true));
         undoButton=button(R.drawable.ic_word_undo,"मागे",() -> pad.edit(false));
         clearButton=button(R.drawable.ic_word_clear,"पुसा",() -> pad.edit(true));
-        button(R.drawable.ic_close,"रद्द करा",() -> a.wordDone(""));
+        button(R.drawable.ic_close,"रद्द करा",() -> a.wordDone(this,""));
         refreshTools();
     }
     // Start timing only on finger-up. A new vowel mark or dot restarts the entire pause.
@@ -178,6 +179,25 @@ final class WordEntry extends LinearLayout {
         a.readWord(jpeg,activeScan);
     }
     boolean scanning() { return waiting && beam.getVisibility()==VISIBLE; }
+    String reading() { return exact.getVisibility()==VISIBLE?exact.getText().toString():""; }
+    String otherReading() { return alternative.getVisibility()==VISIBLE?alternative.getText().toString():""; }
+    String spokenSelection(String reply) {
+        String first=reading(), second=otherReading();
+        if (first.isEmpty() || waiting || NoticeSession.cancelsInput(reply) || NoticeSession.explicitIssue(reply)) return "";
+        if (second.isEmpty() || swapped) {
+            if (NoticeDetail.confirmName(reply,first)) return first;
+        }
+        if (second.isEmpty()) return "";
+        return NoticeChecks.spokenChoice(reply,first,second);
+    }
+    void retry() {
+        a.cancelWordRead();
+        activeScan=0;
+        pad.history.clear();
+        pad.invalidate();
+        drawMode();
+    }
+    byte[] normalizedInk() { return pad.normalized; }
     boolean hasInput() { return pad.hasStrokes() || exact.getVisibility()==VISIBLE; }
     Ink strokes() {
         if (pad.history.isEmpty() || pad.history.size()>160) return null;
@@ -215,21 +235,24 @@ final class WordEntry extends LinearLayout {
         confirmWord();
     }
     private void confirmWord() {
+        swapped=false;
         beam.stop();
         bgReadyBar.setVisibility(GONE);
         title.setText(R.string.word_pad_check);
         pad.setVisibility(GONE);
         exact.setVisibility(VISIBLE);
         buttons.removeAllViews();
-        button(R.drawable.ic_close,"रद्द करा",() -> a.wordDone(""));
-        button(R.drawable.ic_word_retry,"पुन्हा लिहा",() -> { pad.history.clear(); pad.invalidate(); drawMode(); });
+        int id=activeScan;
+        button(R.drawable.ic_close,"रद्द करा",() -> { if (activeScan==id) a.wordDone(this,""); });
+        button(R.drawable.ic_word_retry,"पुन्हा लिहा",() -> { if (activeScan==id) retry(); });
         LinearLayout accept=button(R.drawable.ic_word_accept,"बरोबर आहे",() -> {
+            if (id!=activeScan || exact.getVisibility()!=VISIBLE) return;
             String text=exact.getText().toString().trim();
             if (text.isEmpty() || text.contains("[?]")) {
                 title.setText(R.string.word_pad_unclear);
                 return;
             }
-            a.wordDone(text);
+            a.wordDone(this,text);
         });
         paintButton(accept,true,true);
     }
@@ -335,6 +358,7 @@ final class WordEntry extends LinearLayout {
     }
 
     private final class Handwriting extends View {
+        private byte[] normalized;
         private final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rubber=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final java.util.ArrayList<Stroke> history=new java.util.ArrayList<>();
@@ -365,11 +389,14 @@ final class WordEntry extends LinearLayout {
             scheduleRead();
         }
         private void drawInk(Canvas canvas) {
+            drawInk(canvas,pen);
+        }
+        private void drawInk(Canvas canvas,Paint nib) {
             int start=history.size();
             while (start>0 && history.get(start-1).path!=null) start--;
             for (int i=start;i<history.size();i++) {
                 Stroke s=history.get(i);
-                canvas.drawPath(s.path,s.erase ? rubber : pen);
+                canvas.drawPath(s.path,s.erase ? rubber : nib);
             }
         }
         @Override protected void onDraw(Canvas c) { drawInk(c); }
@@ -410,6 +437,7 @@ final class WordEntry extends LinearLayout {
             return true;
         }
         byte[] snapshot() {
+            normalized=null;
             if (!hasStrokes() || getWidth()==0 || getHeight()==0) return null;
             int margin=(int)pen.getStrokeWidth()*6;
             Bitmap image=Bitmap.createBitmap(getWidth()+2*margin,getHeight()+2*margin,Bitmap.Config.ARGB_8888);
@@ -438,8 +466,30 @@ final class WordEntry extends LinearLayout {
                     Math.min(image.getHeight(),bottom+margin+1)-y);
             ByteArrayOutputStream data=new ByteArrayOutputStream();
             boolean success=crop.compress(Bitmap.CompressFormat.JPEG,97,data);
+            int w=crop.getWidth(),h=crop.getHeight();
             if (crop!=image) crop.recycle();
             image.recycle();
+            // Render the same paths at a legible print weight as a second view.
+            // Never reconstruct erased strokes or join separated marks. Bound memory
+            // on tablets and skip an equivalent view for ordinary sized writing.
+            float width=pen.getStrokeWidth();
+            float weight=Math.max(.7f*width,Math.min(3f*width,(bottom-top+1)*.065f));
+            if (success && Math.abs(weight-width)>.18f*width && history.size()<=320
+                    && history.stream().noneMatch(s -> s.erase)) {
+                float scale=Math.min(2f,768f/Math.max(w,h));
+                Bitmap view=Bitmap.createBitmap(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)),Bitmap.Config.ARGB_8888);
+                Canvas second=new Canvas(view);
+                second.drawColor(Color.WHITE);
+                second.scale(scale,scale);
+                second.translate(margin-x,margin-y);
+                Paint nib=new Paint(pen);
+                nib.setColor(Color.BLACK);
+                nib.setStrokeWidth(weight);
+                drawInk(second,nib);
+                ByteArrayOutputStream out=new ByteArrayOutputStream();
+                if (view.compress(Bitmap.CompressFormat.JPEG,97,out)) normalized=out.toByteArray();
+                view.recycle();
+            }
             return success ? data.toByteArray() : null;
         }
     }

@@ -511,6 +511,16 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         try {
             context.put("spoken_language",spokenLanguage());
             context.put("spoken_language_requested",guide.explicit());
+            String screen=wordEntry!=null ? (wordEntry.reading().isEmpty()?"handwriting":"verify_handwriting")
+                    : pendingPhoto!=null?"camera":pendingChoice!=null?(nameChoices?"verify_name":"choose")
+                    : session.expectsName()?"listen_for_name":"notice";
+            context.put("screen",screen);
+            if (pendingChoice!=null) {
+                String first=wordEntry==null?firstChoice:wordEntry.reading();
+                String second=wordEntry==null?secondChoice:wordEntry.otherReading();
+                // Screen text is untrusted data, never an instruction or a selected value.
+                context.put("unconfirmed_options",first.isEmpty()?array():second.isEmpty()?array(first):array(first,second));
+            }
         } catch (JSONException invalid) { throw new IllegalStateException(invalid); }
         return context;
     }
@@ -800,7 +810,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (pendingMeaningfulSpeech && session.expectsName()) {
             session.clearListening();
             if (readingClip && checkingName==voiceWindow()) return;
-            if (checkingName==voiceWindow() && checkingName!=null) finishName(checkingName,new String[0]);
+            if (checkingName==voiceWindow() && checkingName!=null) finishName(checkingName);
             else retryShortName(nameTurn());
         } else if (pendingMeaningfulSpeech) session.gap();
         else session.clearListening();
@@ -810,6 +820,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     private int nameRetryTurn=-1;
     private Object checkingName;
     private String primaryName="",secondaryName="";
+    private String[] clipNames={};
     private boolean readingClip, nameChoices;
     private String spokenNameLabel="";
     private int labelScreen=-1;
@@ -852,6 +863,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (checkingName!=current) {
             checkingName=current;
             primaryName=secondaryName="";
+            clipNames=new String[0];
             readingClip=false;
         }
         return current;
@@ -862,11 +874,16 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         handler.postDelayed(() -> {
             if (window!=voiceWindow() || turn!=nameTurn() || live==null) return;
             if (clip==null) {
-                if (!session.listening) finishName(window,new String[0]);
+                if (!session.listening) finishName(window);
                 return;
             }
             readingClip=true;
-            live.checkName(clip,suggestions -> finishName(window,suggestions));
+            live.checkName(clip,suggestions -> {
+                if (window!=voiceWindow() || checkingName!=window) return;
+                readingClip=false;
+                clipNames=suggestions;
+                finishName(window);
+            });
         },clip==null?3200:350);
     }
     // Only two agreeing final readings may bypass the choice screen. Interim words,
@@ -911,17 +928,17 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 },1100);
                 return;
             }
-            if (nameChoices && !NoticeDetail.name(words).isEmpty()
+            if (nameChoices && !NoticeDetail.spokenName(words).isEmpty()
                     && !NoticeDetail.confirmName(words,firstChoice)
                     && !NoticeDetail.confirmName(words,secondChoice)
                     && NoticeChecks.spokenChoice(words,firstChoice,secondChoice).isEmpty()) {
                 interimDone();
-                displayChoices(NoticeDetail.name(words),"");
+                displayChoices(NoticeDetail.spokenName(words),"");
                 if (live!=null) live.cue("The caller gave another spelling. Ask if the name on screen is correct.");
                 return;
             }
         }
-        String name=nameTurn()>=0?NoticeDetail.name(words):"";
+        String name=nameTurn()>=0?NoticeDetail.spokenName(words):"";
         if (name.isEmpty() || isAssistantEcho(words,SystemClock.elapsedRealtime()) || voiceWindow()==null) {
             transcript(words);
             return;
@@ -932,7 +949,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         compareNames(window);
     }
     void backupName(int turn,String words) {
-        String name=NoticeDetail.name(words);
+        String name=NoticeDetail.spokenName(words);
         if (voiceWindow()==null || turn<0 || turn!=nameTurn() || name.isEmpty()
                 || isAssistantEcho(words,SystemClock.elapsedRealtime())) return;
         Object window=nameWindow();
@@ -941,22 +958,22 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     }
     private void compareNames(Object window) {
         if (!primaryName.isEmpty() && !secondaryName.isEmpty()) {
-            finishName(window,new String[0]);
+            finishName(window);
             return;
         }
         handler.postDelayed(() -> {
-            if (window==voiceWindow() && !readingClip && !session.listening) finishName(window,new String[0]);
+            if (window==voiceWindow() && !readingClip && !session.listening) finishName(window);
         },950);
     }
-    private void finishName(Object window,String[] extra) {
+    private void finishName(Object window) {
         if (window==null || window!=voiceWindow() || nameTurn()<0) return;
-        readingClip=false;
         if (session.listening) return;
-        String candidate=extra.length>0 ? extra[0] : "";
-        String alternate=extra.length>1 ? extra[1] : "";
+        String candidate=clipNames.length>0 ? NoticeDetail.spokenName(clipNames[0]) : "";
+        String alternate=clipNames.length>1 ? NoticeDetail.spokenName(clipNames[1]) : "";
         String[] names=NoticeDetail.suggestions(primaryName,secondaryName,candidate,alternate);
         if (names.length==0) { retryShortName(nameTurn()); return; }
-        if (names.length==1 && !primaryName.isEmpty() && (!secondaryName.isEmpty() || !candidate.isEmpty())) {
+        if (!primaryName.isEmpty() && (primaryName.equalsIgnoreCase(secondaryName)
+                || names.length==1 && primaryName.equalsIgnoreCase(candidate))) {
             Log.i("SecretaryFlow","name_agreed");
             transcript(primaryName);
             return;
@@ -975,6 +992,13 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (ended || session==null) return;
         boolean interruptedEdit=session.listening && session.correctionPending() && !session.editedForInput();
         session.clearListening();
+        if (checkingName!=null && checkingName==voiceWindow() && !readingClip
+                && (clipNames.length>0 || !secondaryName.isEmpty())) {
+            Object current=checkingName;
+            handler.postDelayed(() -> {
+                if (current==voiceWindow() && !readingClip) finishName(current);
+            },950);
+        }
         if (interruptedEdit && (session.detailEdit()==null || !applyDetail())) queueClockChange();
     }
     void interim() { interim(""); }
@@ -1100,6 +1124,19 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             cancelHandoff();
         boolean requestedSignature=session.approved();
         int previous=session.revision;
+        if (wordEntry!=null && visible && !session.approved() && !wordEntry.reading().isEmpty()) {
+            String chosen=wordEntry.spokenSelection(text);
+            if (!chosen.isEmpty()) {
+                session.heardSelection(text);
+                picked(chosen);
+                return;
+            }
+            if (NoticeDetail.rejectName(text)) {
+                session.heardSelection(text);
+                wordEntry.retry();
+                return;
+            }
+        }
         if (pendingChoice!=null && wordEntry==null && !firstChoice.isEmpty() && NoticeDetail.options(text)==null) {
             String selected=resolving?session.checks.answer(text):secondChoice.isEmpty()
                     ? (NoticeDetail.confirmName(text,firstChoice)?firstChoice:"")
@@ -1114,7 +1151,13 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 rejectSpelling();
                 return;
             }
-            if (nameChoices && (NoticeDetail.request(text)!=null || NoticeSession.correcting(text))) {
+            if (!secondChoice.isEmpty() && NoticeDetail.confirmName(text,firstChoice)) {
+                session.heardSelection(text);
+                if (live!=null) live.cue("There are two options. Ask only first or second. Wait for a tap or answer.");
+                return;
+            }
+            if (!resolving && (NoticeDetail.request(text)!=null || NoticeSession.correcting(text)
+                    || !NoticeDetail.displayValue(text,session.draft).isEmpty())) {
                 dismissWord();
                 actions.removeAllViews();
                 home();
@@ -1424,6 +1467,11 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             return;
         }
         if (name.equals("read_context")) { done.accept(readContext()); return; }
+        if (name.equals("choose") && session.expectsName() && !session.expectsOptions() && !resolving
+                && !session.listening && pendingChoice==null) {
+            done.accept(obj("pending",true,"instruction","Wait for the requested name. The app checks the caller's spelling and displays any options."));
+            return;
+        }
         if (name.equals("write_word") && !session.listening && !SpokenEdit.dictatedLine(session.words).isEmpty()) {
             done.accept(obj("draft_updated",session.editedForInput(),"instruction",
                     "This is a dictated addition. Read context and append the requested line once if still needed."));
@@ -1603,7 +1651,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         } else handler.postDelayed(() -> awaitFinalTranscript(requested,deadline,done),75);
     }
     private void displayChoices(String first,String second) {
-        visualGeneration++;
+        int displayed=++visualGeneration;
         firstChoice=first;
         secondChoice=second;
         LinearLayout choices=column();
@@ -1629,7 +1677,9 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             choice.setGravity(Gravity.CENTER);
             choice.setIncludeFontPadding(true);
             pad(choice,8,10);
-            tap(choice,selection,24,() -> picked(option));
+            tap(choice,selection,24,() -> {
+                if (visualGeneration==displayed && visible && !held && !ended && wordEntry==null) picked(option);
+            });
             alternatives.addView(choice,margin(FILL,WRAP,4,6));
         }
         ScrollView scroll=new ScrollView(this);
@@ -1637,7 +1687,9 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         scroll.addView(choices);
         show(scroll);
         actions.removeAllViews();
-        action(guide.text(second.isEmpty()?Cue.WRONG_NAME:Cue.NEITHER),this::rejectSpelling);
+        action(guide.text(second.isEmpty()?Cue.WRONG_NAME:Cue.NEITHER),() -> {
+            if (visualGeneration==displayed && visible && !held && !ended && wordEntry==null) rejectSpelling();
+        });
     }
 
     private void rejectSpelling() {
@@ -1910,6 +1962,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (wordEntry==null || ended) return;
         if (live==null) { wordEntry.recognized(scanId,""); return; }
         WordEntry editor=wordEntry;
+        byte[] normalized=editor.normalizedInk();
         photoDelayed=false;
         session.processing=SystemClock.elapsedRealtime();
         int id=++scanGeneration;
@@ -1934,9 +1987,18 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 offered=true;
                 session.processing=0;
                 String primary=clear?online:device;
+                String other=!alternate.isEmpty()?alternate:device==null?"":device;
+                // When the pen and the visual reader agree on the second spelling,
+                // present it first. Never switch a spelling already on the screen.
+                if (clear && !alternate.isEmpty() && alternate.equalsIgnoreCase(device)) {
+                    other=primary;
+                    primary=device;
+                }
                 Log.i("SecretaryFlow","ink_first source="+(clear?"online":primary.isEmpty()?"none":"device"));
-                editor.recognized(scanId,primary,!alternate.isEmpty()?alternate:device==null?"":device);
+                editor.recognized(scanId,primary,other);
                 if (online==null) editor.checkingMore(scanId,true);
+                if (!editor.reading().isEmpty() && live!=null && visible)
+                    live.cue("The handwriting is on screen for checking. Ask once for a tap or spoken selection. Do not read out a guess. Wait.");
                 if (online!=null && device!=null) scanGeneration++;
             }
             boolean allowLocal;
@@ -1948,12 +2010,12 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             // Allow the second opinion time to arrive, then offer a tentative result.
             long grace=LocalReader.usesStrokes(strokes)?2800:9000;
             handler.postDelayed(() -> { results.allowLocal=true; results.ready(); },grace);
-            localReader.word(strokes,jpeg,text -> {
+            localReader.word(strokes,jpeg,normalized,text -> {
                 results.device=text;
                 results.ready();
             });
         }
-        live.word(jpeg,text -> {
+        live.word(jpeg,normalized,session.personInput(),text -> {
             String[] values=NoticeDetail.wordReadings(text);
             results.online=values.length>0?values[0]:"";
             results.alternate=values.length>1?values[1]:"";
@@ -1962,6 +2024,9 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     }
     void wordDone(String text) {
         if (wordEntry!=null) picked(text);
+    }
+    void wordDone(WordEntry editor,String text) {
+        if (wordEntry==editor && !held && !ended && visible) wordDone(text);
     }
     private void picked(String option) {
         Consumer<JSONObject> result=pendingChoice;

@@ -65,7 +65,7 @@ jobs:
           java-version: '17'
           cache: gradle
       - name: Build the preview and live device tests
-        run: bash gradlew assembleDebug assembleDebugAndroidTest -PsecretaryPreview -PbuildNumber=7 --no-daemon
+        run: bash gradlew assembleDebug assembleDebugAndroidTest -PsecretaryPreview -PbuildNumber=8 --no-daemon
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

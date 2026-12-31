@@ -176,6 +176,10 @@ public final class LiveNoticeTest {
             // Keep the strict first attempt in failures. Only exercise one actual UI tap
             // or one fresh spoken clarification, never modify app state from the test.
             State heard=readState();
+            // Only synthetic fixtures reach this instrumentation. Production logs contain no names.
+            Log.i(TAG,"case="+index+" name_evidence stt="+oneLine((String)getActivityField("primaryName"),64)
+                    +" live="+oneLine((String)getActivityField("secondaryName"),64)
+                    +" shown="+oneLine(heard.opt1,64)+" | "+oneLine(heard.opt2,64));
             boolean unsafe=!direct && !beforeName.draft.equals(heard.draft);
             boolean corrected=false;
             String method="none";
@@ -249,7 +253,7 @@ public final class LiveNoticeTest {
                 } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
                 assertNotNull(raster[0]);
                 assertNotNull(editor.strokes());
-                reader.word(editor.strokes(),raster[0],ink::complete);
+                reader.word(editor.strokes(),raster[0],editor.normalizedInk(),ink::complete);
                 a.wordDone("");
             });
             String pen=ink.get(15,java.util.concurrent.TimeUnit.SECONDS);
@@ -273,6 +277,20 @@ public final class LiveNoticeTest {
                 a.finalSpeech("दुसरा");
                 assertEquals(draft.replace("नंतर कळवू","शरद"),SecretaryStore.draft(a));
                 Log.i(TAG,"reader case="+index+" split_repeat_choice=true");
+                a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+                a.finalSpeech("हॅलो");
+                a.finalSpeech("नाव सुनंदा आहे.");
+                a.finalSpeech("झालं का?");
+                assertEquals(draft.replace("नंतर कळवू","शरद"),SecretaryStore.draft(a));
+                a.finalSpeech("हो बरोबर आहे.");
+                assertEquals(draft.replace("नंतर कळवू","सुनंदा"),SecretaryStore.draft(a));
+                a.finalSpeech("समन्वयकाचं नाव हाताने लिहून बदला.");
+                a.tool("write_word",new JSONObject(),ignored -> {});
+                WordEntry editor=(WordEntry)get(a,"wordEntry");
+                editor.recognized(0,"माधव","मानव");
+                a.finalSpeech("दुसरा");
+                assertEquals(draft.replace("नंतर कळवू","मानव"),SecretaryStore.draft(a));
+                Log.i(TAG,"reader case="+index+" interrupted_name_and_spoken_ink=true");
             });
         } finally { reader.close(); }
     }
@@ -327,6 +345,11 @@ public final class LiveNoticeTest {
         await(s -> !s.inkResult.isEmpty(),125_000,true);
         boolean recognized=compact(readState().inkResult).equals(compact(word));
         record("handwriting_recognition",recognized);
+        screen.onActivity(a -> {
+            WordEntry editor=(WordEntry)get(a,"wordEntry");
+            if (editor!=null) Log.i(TAG,"case="+index+" ink_evidence shown="+oneLine(editor.reading(),80)
+                    +" | "+oneLine(editor.otherReading(),80));
+        });
         if (!recognized && !readState().inkResult.isEmpty()) {
             boolean tapped=tap(word,(ViewGroup)getActivityField("stage"));
             recognized=tapped && await(s -> compact(s.inkResult).equals(compact(word)),1500,true);

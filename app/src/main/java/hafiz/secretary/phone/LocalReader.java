@@ -80,6 +80,9 @@ final class LocalReader {
     static boolean usesStrokes(Ink ink) { return ink!=null && ink.getStrokes().size()<=20; }
 
     void word(Ink ink,byte[] jpeg,Consumer<String> result) {
+        word(ink,jpeg,null,result);
+    }
+    void word(Ink ink,byte[] jpeg,byte[] normalized,Consumer<String> result) {
         var current=model;
         run(() -> {
             String digital="";
@@ -91,7 +94,7 @@ final class LocalReader {
                         var options=DigitalInkRecognizerOptions.builder(current).build();
                         try (DigitalInkRecognizer reader=DigitalInkRecognition.getClient(options)) {
                             var candidates=Tasks.await(reader.recognize(ink),2,TimeUnit.SECONDS).getCandidates();
-                            if (!candidates.isEmpty()) digital=NoticeDetail.name(candidates.get(0).getText());
+                            if (!candidates.isEmpty()) digital=NoticeDetail.inkWord(candidates.get(0).getText());
                         }
                     }
                 } catch (Exception | LinkageError unavailable) {
@@ -99,6 +102,10 @@ final class LocalReader {
                 }
             }
             if (!digital.isEmpty()) return digital;
+            if (normalized!=null) {
+                String regular=readImage(normalized,null,"");
+                if (!regular.isEmpty()) return regular;
+            }
             return readImage(jpeg,null,"");
         },result);
     }
@@ -120,7 +127,7 @@ final class LocalReader {
         try (TextRecognizer reader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build())) {
             reading=reader.process(InputImage.fromBitmap(image,0));
             Text original=Tasks.await(reading,6,TimeUnit.SECONDS);
-            if (field==null) return NoticeDetail.name(original.getText());
+            if (field==null) return NoticeDetail.inkWord(original.getText());
             // Only use local OCR directly for a single clearly labelled venue. Keep full
             // documents, ambiguous layouts and names on the document recognition path.
             String first=NoticeDetail.printedVenue(field,draft,original.getText());

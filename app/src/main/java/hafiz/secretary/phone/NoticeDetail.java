@@ -105,6 +105,19 @@ final class NoticeDetail {
                 +"\\bopen (?:the )?(?:handwriting|writing) pad\\b).*");
     }
 
+    // Speech recognizers can segment a pause or a request for progress as its own
+    // utterance. Neither that nor a button label is the spelling of a person.
+    static boolean aside(String words) {
+        return NoticeChecks.normal(words).replaceFirst("[.?!।]+$","").trim().matches(
+                "अं|हं|हम्म|अह|हूँ|हॅलो|हेलो|हॅलो ऐकू येतंय का|झालं का|झाले का|झालं|ऐकू येतंय का|"
+                +"हो गया क्या|सुन रहे हो|hello|hi|um+|uh+|hmm+|are you there|are you listening|is it done");
+    }
+    static String spokenName(String text) {
+        String normal=NoticeChecks.normal(text).replaceFirst("[.?!।]+$","").trim();
+        if (aside(text) || normal.matches("पहिल[ाी]|पहिलं|दुसर[ाी]|दुसरं|पहला|दूसरा|पहली|दूसरी|"
+                +"first|second|neither|wrong|correct|चूक|चुकीचं|गलत|तेच|हेच|हाच|नाही|बरं|ओके")) return "";
+        return name(trimBoundary(text));
+    }
     static String name(String text) {
         String value=text.trim().replaceFirst("[.!।]+$","").trim();
         if (value.isEmpty() || value.length()>64 || !WORDS.matcher(value).matches()
@@ -116,7 +129,7 @@ final class NoticeDetail {
     }
 
     private static final Pattern STATED=Pattern.compile(
-            "^(?:नाव|नाम|(?:the )?name is)[\\s,:]+("+PERSON+")(?:\\s+(?:आहे|है))?"
+            "^(?:नाव|नांव|नाम|(?:the )?name is)[\\s,:]+("+PERSON+")(?:\\s+(?:आहे|है))?"
             +"(?:[.,।!\\s]+(\\1))?[.,।!]*$",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
     static String trimBoundary(String text) {
         return text.replaceFirst("^[\\s.,।!]+","").trim();
@@ -145,7 +158,7 @@ final class NoticeDetail {
         if (words.length()>160) return "";
         Matcher m=STATED.matcher(trimBoundary(words));
         if (!m.matches() || (repeated && m.group(2)==null)) return "";
-        return name(m.group(1));
+        return spokenName(m.group(1));
     }
     static boolean confirmName(String words,String candidate) {
         String normalized=NoticeChecks.normal(words).replaceFirst("[.!।]+$","").trim();
@@ -168,13 +181,20 @@ final class NoticeDetail {
         return values.toArray(new String[0]);
     }
 
+    // Reject incomplete glyphs (for example an unattached vowel or a halant
+    // followed by a vowel mark). Do not 'repair' them by changing the spelling.
+    static String inkWord(String text) {
+        if (text==null || text.equalsIgnoreCase("null") || text.length()>80) return "";
+        String value=java.text.Normalizer.normalize(text.trim(),java.text.Normalizer.Form.NFC);
+        if (value.matches(".*(?:्[ािीुूृॄॅेैॉोौ]|[ािीुूृॄॅेैॉोौ][्ािीुूृॄॅेैॉोौ]).*")) return "";
+        return name(value);
+    }
     static String[] wordReadings(String input) {
         if (input==null || input.contains("[?]") || input.contains("\n")
                 || input.contains("\r") || input.length()>80) return new String[0];
         String[] split=input.trim().split("\\s*\\|\\s*",-1);
-        if (split.length==1 && !split[0].isEmpty()) return split;
-        if (split.length!=2) return new String[0];
-        return suggestions((Object[])split);
+        if (split.length>2) return new String[0];
+        return suggestions(inkWord(split[0]),split.length==2?inkWord(split[1]):"");
     }
 
     // Preserve the caller's script and ordering when the model transliterates the buttons.
