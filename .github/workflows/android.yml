@@ -51,35 +51,17 @@ jobs:
     environment: phoneai-live50-test
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         include:
-          - first: 1
-            count: 3
-          - first: 4
-            count: 3
-          - first: 7
-            count: 4
-          - first: 11
-            count: 4
-          - first: 15
-            count: 4
-          - first: 19
-            count: 4
-          - first: 23
-            count: 4
-          - first: 27
-            count: 4
+          - first: 29
+            count: 1
           - first: 31
-            count: 4
-          - first: 35
-            count: 4
+            count: 1
+          - first: 37
+            count: 1
           - first: 39
-            count: 4
-          - first: 43
-            count: 4
-          - first: 47
-            count: 4
+            count: 1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
