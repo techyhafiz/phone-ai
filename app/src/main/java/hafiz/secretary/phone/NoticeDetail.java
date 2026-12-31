@@ -152,9 +152,23 @@ final class NoticeDetail {
         return values.toArray(new String[0]);
     }
 
+    static String[] wordReadings(String input) {
+        if (input==null || input.contains("[?]") || input.contains("\n")
+                || input.contains("\r") || input.length()>80) return new String[0];
+        String[] split=input.trim().split("\\s*\\|\\s*",-1);
+        if (split.length==1 && !split[0].isEmpty()) return split;
+        if (split.length!=2) return new String[0];
+        return suggestions((Object[])split);
+    }
+
     // Preserve the caller's script and ordering when the model transliterates the buttons.
     static String[] options(String words) {
-        Matcher pair=NAMES.matcher(trimBoundary(words));
+        String clean=trimBoundary(words);
+        Matcher pair=NAMES.matcher(clean);
+        int comma=clean.indexOf(',');
+        if (!pair.lookingAt() && comma>0 && !name(clean.substring(0,comma)).isEmpty())
+            pair=NAMES.matcher(trimBoundary(clean.substring(comma+1)));
+        pair.reset();
         if (!pair.find() || !CHOICE.matcher(NoticeChecks.normal(words)).find()) return null;
         String first=name(pair.group(1)), second=name(pair.group(2));
         if (first.isEmpty() || second.isEmpty() || first.equalsIgnoreCase(second)) return null;

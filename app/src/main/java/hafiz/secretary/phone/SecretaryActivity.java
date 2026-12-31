@@ -962,7 +962,10 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     void interimDone() {
         handler.removeCallbacks(clearListening);
         pendingMeaningfulSpeech=false;
-        if (!ended && session!=null) session.clearListening();
+        if (ended || session==null) return;
+        boolean interruptedEdit=session.listening && session.correctionPending() && !session.editedForInput();
+        session.clearListening();
+        if (interruptedEdit && (session.detailEdit()==null || !applyDetail())) queueClockChange();
     }
     void interim() { interim(""); }
     void interim(String partial) {
@@ -1896,13 +1899,14 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         session.processing=SystemClock.elapsedRealtime();
         int id=++scanGeneration;
         class Results {
-            String device=localReader==null?"":null, online;
+            String device=localReader==null?"":null, online, alternate="";
             boolean offered;
             void ready() {
                 if (ended || held || editor!=wordEntry || id!=scanGeneration) return;
                 if (offered) {
                     if (online!=null && device!=null) {
                         editor.offerAlternative(scanId,online);
+                        editor.offerAlternative(scanId,alternate);
                         editor.offerAlternative(scanId,device);
                         scanGeneration++;
                     }
@@ -1915,7 +1919,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 session.processing=0;
                 String primary=clear?online:device;
                 Log.i("SecretaryFlow","ink_first source="+(clear?"online":primary.isEmpty()?"none":"device"));
-                editor.recognized(scanId,primary,device==null?"":device);
+                editor.recognized(scanId,primary,!alternate.isEmpty()?alternate:device==null?"":device);
                 if (online!=null && device!=null) scanGeneration++;
             }
             boolean allowLocal;
@@ -1928,7 +1932,12 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             results.device=text;
             results.ready();
         });
-        live.word(jpeg,text -> { results.online=text; results.ready(); });
+        live.word(jpeg,text -> {
+            String[] values=NoticeDetail.wordReadings(text);
+            results.online=values.length>0?values[0]:"";
+            results.alternate=values.length>1?values[1]:"";
+            results.ready();
+        });
     }
     void wordDone(String text) {
         if (wordEntry!=null) picked(text);

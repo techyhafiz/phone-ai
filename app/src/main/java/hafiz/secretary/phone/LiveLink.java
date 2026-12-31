@@ -43,6 +43,7 @@ final class LiveLink implements CallAudio.Input {
     private int droppedAudio;
     private int answerTurn=-1;
     private final ShortAnswer shortAnswer=new ShortAnswer();
+    private final SpeechLevel speechLevel=new SpeechLevel();
     private Call nameCheck;
     private volatile int answerGeneration;
     private boolean answerEnded;
@@ -244,7 +245,7 @@ final class LiveLink implements CallAudio.Input {
             return;
         }
         droppedAudio=0;
-        String encoded = Base64.encodeToString(pcm,Base64.NO_WRAP);
+        String encoded = Base64.encodeToString(speechLevel.adjust(pcm),Base64.NO_WRAP);
         if (!t.audio(encoded)) recoverAudio(t,null);
         else if (!v.audio(encoded)) recoverAudio(v,t);
         else if (answerTurn>=0 && !answerEnded) {
@@ -356,6 +357,7 @@ final class LiveLink implements CallAudio.Input {
         }
     };
     synchronized void hold() {
+        speechLevel.reset();
         if (closed || held) return;
         held=true;
         expectName(-1);

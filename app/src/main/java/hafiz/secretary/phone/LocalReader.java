@@ -81,7 +81,9 @@ final class LocalReader {
         var current=model;
         run(() -> {
             String digital="";
-            if (current!=null && ink!=null) {
+            // A pad made from many disconnected fragments loses normal stroke order.
+            // Use the visible glyphs in that case, as we do after using the eraser.
+            if (current!=null && ink!=null && ink.getStrokes().size()<=20) {
                 try {
                     if (Tasks.await(RemoteModelManager.getInstance().isModelDownloaded(current),600,TimeUnit.MILLISECONDS)) {
                         var options=DigitalInkRecognizerOptions.builder(current).build();
@@ -106,7 +108,10 @@ final class LocalReader {
         if (bounds.outWidth<16 || bounds.outHeight<16) return "";
         bounds.inJustDecodeBounds=false;
         bounds.inSampleSize=1;
-        while (Math.max(bounds.outWidth,bounds.outHeight)/bounds.inSampleSize>2048) bounds.inSampleSize*=2;
+        // These are short labelled fields. Keep the full resolution for the document
+        // service but bound the pixels processed twice by the on-device check.
+        int longest=field==null?1536:1152;
+        while (Math.max(bounds.outWidth,bounds.outHeight)/bounds.inSampleSize>longest) bounds.inSampleSize*=2;
         Bitmap image=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
         if (image==null) return "";
         com.google.android.gms.tasks.Task<Text> reading=null;
