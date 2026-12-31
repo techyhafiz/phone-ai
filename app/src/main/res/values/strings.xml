@@ -9,6 +9,7 @@
     <string name="word_pad_empty">आधी पांढऱ्या जागेत लिहा</string>
     <string name="word_pad_wait">वाचत आहे… साधारण एक मिनिट लागेल.</string>
     <string name="word_pad_check">हा शब्द बरोबर वाचला का?</string>
+    <string name="word_pad_checking_more">हा शब्द बरोबर आहे का? अजून तपासत आहे…</string>
     <string name="word_pad_unclear">शब्द नीट कळला नाही. पुन्हा लिहा.</string>
     <string name="word_pad_delayed">थोडा जास्त वेळ लागतोय. तुम्ही बोलू शकता.</string>
     <string name="word_pad_failed">वाचता आलं नाही. परत लिहा.</string>

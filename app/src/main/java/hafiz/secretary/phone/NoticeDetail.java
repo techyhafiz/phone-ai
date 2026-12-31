@@ -122,6 +122,22 @@ final class NoticeDetail {
         return text.replaceFirst("^[\\s.,।!]+","").trim();
     }
     static String statedName(String words) { return statement(words,false); }
+    // Spoken Marathi can join a shortened "आहे" to a preceding name. Never strip a
+    // letter to invent a spelling. The explicit, separate repeat supplies every character.
+    static String marathiRepeat(String statement,String answer) {
+        String first=trimBoundary(statement);
+        if (!first.startsWith("नाव ") || first.contains("आहे")) return "";
+        String earlier=statedName(first);
+        String repeated=name(trimBoundary(answer));
+        if (!repeated.matches("[\\u0900-\\u097F]{3,40}") || !Character.isLetter(repeated.charAt(repeated.length()-1)))
+            return "";
+        return earlier.equals(repeated+"े") ? repeated : "";
+    }
+    static String marathiRepeat(String combined) {
+        if (combined.length()>160) return "";
+        String[] parts=trimBoundary(combined).split("[.,।!]+\\s*");
+        return parts.length==2 ? marathiRepeat(parts[0],parts[1]) : "";
+    }
     // During clarification the caller may restate the label followed by the name.
     // Require an exact repeat before accepting a new value without displaying it.
     static String repeatedName(String words) { return statement(words,true); }

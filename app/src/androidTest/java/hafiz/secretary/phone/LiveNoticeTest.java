@@ -264,6 +264,15 @@ public final class LiveNoticeTest {
                 assertEquals(draft,SecretaryStore.draft(a));
                 a.finalSpeech(". दीपाली.");
                 assertEquals(draft.replace("नंतर कळवू","दीपाली"),SecretaryStore.draft(a));
+                a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+                a.finalSpeech("नाव नितीने.");
+                assertEquals(draft.replace("नंतर कळवू","दीपाली"),SecretaryStore.draft(a));
+                a.finalSpeech(". नितीन.");
+                assertEquals(draft.replace("नंतर कळवू","नितीन"),SecretaryStore.draft(a));
+                a.finalSpeech(". आनंद आणि शरद ही दोन नावं समन्वयकासाठी पर्याय म्हणून दाखवा.");
+                a.finalSpeech("दुसरा");
+                assertEquals(draft.replace("नंतर कळवू","शरद"),SecretaryStore.draft(a));
+                Log.i(TAG,"reader case="+index+" split_repeat_choice=true");
             });
         } finally { reader.close(); }
     }

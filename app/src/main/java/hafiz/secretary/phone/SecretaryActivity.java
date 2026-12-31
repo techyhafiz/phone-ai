@@ -811,6 +811,9 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     private Object checkingName;
     private String primaryName="",secondaryName="";
     private boolean readingClip, nameChoices;
+    private String spokenNameLabel="";
+    private int labelScreen=-1;
+    private long labelAt;
     int nameTurn() {
         return !held && !ended && visible && session.expectsName() ? session.speechNumber() : -1;
     }
@@ -842,7 +845,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             return;
         }
         live.expectName(turn);
-        live.cue("The name was unclear. Ask for only the name once more, or offer handwriting.");
+        live.cue("The short name was unclear. Ask the caller to say the name slowly twice, or offer handwriting.");
     }
     private Object nameWindow() {
         Object current=voiceWindow();
@@ -875,6 +878,10 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if ((nameChoices && wordEntry==null || nameTurn()>=0) && !session.approved()
                 && !held && !ended && visible && !isAssistantEcho(words,SystemClock.elapsedRealtime())) {
             String confirmed=NoticeDetail.repeatedName(words);
+            if (confirmed.isEmpty() && "mr".equals(guide.language())) confirmed=NoticeDetail.marathiRepeat(words);
+            if (confirmed.isEmpty() && nameChoices && labelScreen==visualGeneration
+                    && SystemClock.elapsedRealtime()-labelAt<4500 && "mr".equals(guide.language()))
+                confirmed=NoticeDetail.marathiRepeat(spokenNameLabel,words);
             if (!confirmed.isEmpty()) {
                 interimDone();
                 if (nameChoices) {
@@ -893,6 +900,9 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 if (pendingChoice==null) pendingChoice=localOptions;
                 nameChoices=true;
                 displayChoices(stated,"");
+                spokenNameLabel=words;
+                labelAt=SystemClock.elapsedRealtime();
+                labelScreen=visualGeneration;
                 int id=visualGeneration;
                 handler.postDelayed(() -> {
                     if (nameChoices && wordEntry==null && visualGeneration==id && live!=null && visible
@@ -1359,6 +1369,11 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     }
     void transcriptionGap() {
         resetEnglishReply();
+        if (nameChoices && wordEntry==null) {
+            dismissWord();
+            actions.removeAllViews();
+            home();
+        }
         session.gap();
         if (shareId==0) cancelHandoff();
     }
@@ -1908,6 +1923,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                         editor.offerAlternative(scanId,online);
                         editor.offerAlternative(scanId,alternate);
                         editor.offerAlternative(scanId,device);
+                        editor.checkingMore(scanId,false);
                         scanGeneration++;
                     }
                     return;
@@ -1920,18 +1936,23 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 String primary=clear?online:device;
                 Log.i("SecretaryFlow","ink_first source="+(clear?"online":primary.isEmpty()?"none":"device"));
                 editor.recognized(scanId,primary,!alternate.isEmpty()?alternate:device==null?"":device);
+                if (online==null) editor.checkingMore(scanId,true);
                 if (online!=null && device!=null) scanGeneration++;
             }
             boolean allowLocal;
         }
         Results results=new Results();
-        // Keep the configured per-reader network deadline, but a local answer can
-        // be checked immediately during a slow response. Never replace visible text.
-        handler.postDelayed(() -> { results.allowLocal=true; results.ready(); },2800);
-        if (localReader!=null) localReader.word(editor.strokes(),jpeg,text -> {
-            results.device=text;
-            results.ready();
-        });
+        if (localReader!=null) {
+            var strokes=editor.strokes();
+            // An image-only reading is weaker than a continuous sequence of pen strokes.
+            // Allow the second opinion time to arrive, then offer a tentative result.
+            long grace=LocalReader.usesStrokes(strokes)?2800:9000;
+            handler.postDelayed(() -> { results.allowLocal=true; results.ready(); },grace);
+            localReader.word(strokes,jpeg,text -> {
+                results.device=text;
+                results.ready();
+            });
+        }
         live.word(jpeg,text -> {
             String[] values=NoticeDetail.wordReadings(text);
             results.online=values.length>0?values[0]:"";

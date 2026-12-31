@@ -264,6 +264,10 @@ final class WordEntry extends LinearLayout {
         confirmWord();
         offerAlternative(scanId,other);
     }
+    void checkingMore(int scanId,boolean active) {
+        if (scanId==activeScan && exact.getVisibility()==VISIBLE)
+            title.setText(active?R.string.word_pad_checking_more:R.string.word_pad_check);
+    }
     void offerAlternative(int scanId,String other) {
         if (scanId!=activeScan || exact.getVisibility()!=VISIBLE || alternative.getVisibility()==VISIBLE
                 || other.isEmpty() || other.length()>80 || other.contains("[?]") || other.contains("\n")

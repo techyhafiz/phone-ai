@@ -77,13 +77,15 @@ final class LocalReader {
         run(() -> readImage(jpeg,field,draft),result);
     }
 
+    static boolean usesStrokes(Ink ink) { return ink!=null && ink.getStrokes().size()<=20; }
+
     void word(Ink ink,byte[] jpeg,Consumer<String> result) {
         var current=model;
         run(() -> {
             String digital="";
             // A pad made from many disconnected fragments loses normal stroke order.
             // Use the visible glyphs in that case, as we do after using the eraser.
-            if (current!=null && ink!=null && ink.getStrokes().size()<=20) {
+            if (current!=null && usesStrokes(ink)) {
                 try {
                     if (Tasks.await(RemoteModelManager.getInstance().isModelDownloaded(current),600,TimeUnit.MILLISECONDS)) {
                         var options=DigitalInkRecognizerOptions.builder(current).build();
