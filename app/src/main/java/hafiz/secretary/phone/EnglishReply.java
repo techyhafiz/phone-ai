@@ -9,7 +9,7 @@ final class EnglishReply {
     enum State { WAITING, ACCEPTED, REJECTED }
 
     private static final Pattern ENGLISH=Pattern.compile("[a-zA-Z]{2,}");
-    private static final Pattern DEVANAGARI=Pattern.compile("[\\p{IsDevanagari}&&[\\p{L}\\p{M}]]+");
+    private static final Pattern DEVANAGARI=Pattern.compile("[\\u0900-\\u097f&&[\\p{L}\\p{M}]]+");
     private static final int AUDIO_LIMIT=96_000;
     private final StringBuilder text=new StringBuilder();
     private final ArrayDeque<byte[]> audio=new ArrayDeque<>();
