@@ -44,17 +44,17 @@ jobs:
             app/build/reports/lint-results-debug.html
             app/build/reports/device
   gemini-live:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/tests/gemini-live-50'
-    name: Local Marathi readers from ${{ matrix.first }}
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/tests/gemini-live-50' && github.run_attempt == 1
+    name: Gemini 4 Live cases from ${{ matrix.first }}
     runs-on: ubuntu-latest
-    timeout-minutes: 42
+    timeout-minutes: 48
+    environment: phoneai-live50-test
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
-        include:
-          - first: 1
-            count: 10
+        first: [1, 6, 11, 16, 21, 26, 31, 36, 41, 46]
+        count: [5]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -71,8 +71,10 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Check offline readers on Android
+      - name: Replay live notice cases on Android
         uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        env:
+          PHONEAI_LIVE50_GEMINI_KEY: ${{ secrets.PHONEAI_LIVE50_GEMINI_KEY }}
         with:
           api-level: 35
           arch: x86_64
@@ -86,6 +88,21 @@ jobs:
           name: live-notices-${{ matrix.first }}
           path: app/build/reports/live50
           retention-days: 7
+  report:
+    if: always() && needs.gemini-live.result != 'skipped' && github.ref == 'refs/heads/tests/gemini-live-50' && github.run_attempt == 1
+    needs: gemini-live
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: live-notices-*
+          path: results
+      - name: Compare all 50 cases with the previous run
+        run: python3 tools/live50-report.py results >> "$GITHUB_STEP_SUMMARY"
   upgrade:
     if: github.ref == 'refs/heads/distribution/phone-1.0.6'
     runs-on: ubuntu-latest

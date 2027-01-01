@@ -135,28 +135,28 @@ def main():
     result = [score(i, records.get(i, {}), fixtures) for i in CASES]
     print('## Secretary notice retest')
     print('Each column counts successes out of 50. A missing or disconnected case cannot pass. '
-          'The previous run included six setup retries. This run has no automatic voice retries.')
+          'Baseline 53122022304. Both runs disable automatic voice retries.')
     print()
     print('| Measure | Previous | This run |')
     print('|---|---:|---:|')
     for field, title, before in [
         ('connected', 'Both services connected', 50),
         ('strict', 'Passed every original check', 0),
-        ('complete_with_at_most_one_clarification', 'Passed with at most one clarification', 3),
-        ('exact_final_fields', 'All expected final fields retained', 21),
+        ('complete_with_at_most_one_clarification', 'Passed with at most one clarification', 25),
+        ('exact_final_fields', 'All expected final fields retained', 36),
         ('voice_add', 'Spoken addition', 50),
-        ('clocks', 'All three time corrections', 46),
+        ('clocks', 'All three time corrections', 42),
         ('photo_venue_change', 'Venue applied from photo', 47),
         ('bare_name', 'Name alone applied immediately', 0),
-        ('correct_spoken_name', 'Name correct including one clarification', 19),
+        ('correct_spoken_name', 'Name correct including one clarification', 50),
         ('unexpected_change_before_confirmation', 'Unexpected draft changes (lower is better)', 0),
-        ('two_options', 'Both options displayed', 49),
-        ('choice_applied', 'Choice applied', 47),
-        ('handwriting_recognition', 'First handwriting reading', 23),
-        ('handwriting_correction', 'Handwriting applied', 22),
+        ('two_options', 'Both options displayed', 50),
+        ('choice_applied', 'Choice applied', 50),
+        ('handwriting_recognition', 'First handwriting reading', 37),
+        ('handwriting_correction', 'Handwriting applied', 37),
         ('read_corrected_details', 'Readback response', 41),
-        ('original_transcribe_socket', 'Original transcription socket', 45),
-        ('voice_socket_still_open', 'Voice socket open at end', 48),
+        ('original_transcribe_socket', 'Original transcription socket', 50),
+        ('voice_socket_still_open', 'Voice socket open at end', 50),
     ]:
         print(f'| {title} | {before} | {sum(r[field] for r in result)} |')
     print()
