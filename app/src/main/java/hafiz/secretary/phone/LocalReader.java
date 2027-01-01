@@ -25,6 +25,9 @@ final class LocalReader {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
     private DigitalInkRecognitionModel model;
+    // Owned only by the single reader thread. Keep the printed-text model warm
+    // between a photograph and handwriting in the same call.
+    private TextRecognizer textReader;
     private volatile int generation;
     private volatile boolean closed;
 
@@ -45,16 +48,17 @@ final class LocalReader {
             Log.i("SecretaryFlow","ink_model_unavailable");
         }
     }
-    private <T> void run(java.util.concurrent.Callable<T> read,T fallback,Consumer<T> result) {
+    private interface Read<T> { T read(int id) throws Exception; }
+    private <T> void run(Read<T> read,T fallback,Consumer<T> result,int budgetMs) {
         if (closed) return;
         int id=++generation;
         // The local reader is optional. Never let initialization hold up a network fallback.
         Runnable deadline=() -> deliver(id,fallback,result);
-        main.postDelayed(deadline,9000);
+        main.postDelayed(deadline,budgetMs);
         worker.execute(() -> {
             if (id!=generation) return;
             T text=fallback;
-            try { text=read.call(); }
+            try { text=read.read(id); }
             catch (Exception | LinkageError e) {
                 Log.i("SecretaryFlow","local_reader_unavailable type="+e.getClass().getSimpleName());
             }
@@ -71,10 +75,20 @@ final class LocalReader {
         result.accept(value);
     }
     void cancel() { generation++; main.removeCallbacksAndMessages(null); }
-    void close() { closed=true; cancel(); worker.shutdownNow(); }
+    void close() {
+        if (closed) return;
+        closed=true;
+        cancel();
+        // Queue release behind any in-flight native operation, off the UI thread.
+        worker.execute(() -> {
+            if (textReader!=null) textReader.close();
+            textReader=null;
+        });
+        worker.shutdown();
+    }
 
     void photo(byte[] jpeg,NoticeDetail.Request field,String draft,Consumer<String> result) {
-        run(() -> readImage(jpeg,field,draft),"",result);
+        run(id -> readImage(jpeg,field,draft,false,6000),"",result,9000);
     }
 
     static boolean usesStrokes(Ink ink) { return ink!=null && !ink.getStrokes().isEmpty(); }
@@ -87,7 +101,7 @@ final class LocalReader {
     }
     void readInk(Ink ink,byte[] jpeg,byte[] normalized,Consumer<InkReading> result) {
         var current=model;
-        run(() -> {
+        run(id -> {
             String digital="";
             // Stroke order and the visible image are independent evidence. Even a
             // long sequence can corroborate the image, but cannot override it alone.
@@ -104,18 +118,29 @@ final class LocalReader {
                     Log.i("SecretaryFlow","ink_unavailable");
                 }
             }
-            String visual="";
+            if (closed || id!=generation) return InkReading.EMPTY;
+            long start=android.os.SystemClock.elapsedRealtime();
+            byte[] preferred=normalized==null?jpeg:normalized;
+            String visual="",original="",smaller="";
             try {
-                visual=readImage(normalized==null?jpeg:normalized,null,"");
-                if (normalized!=null && visual.isEmpty()) visual=readImage(jpeg,null,"");
+                visual=readImage(preferred,null,"",false,9500);
+                // A large glyph, a fine pen or fragmented strokes can lose a
+                // vowel mark at one scale. The additional views are local only.
+                if (!closed && id==generation && normalized!=null && (visual.isEmpty() || !visual.equalsIgnoreCase(digital)))
+                    original=readImage(jpeg,null,"",false,1500);
+                if (!closed && id==generation && (visual.isEmpty() || (!visual.equalsIgnoreCase(digital)
+                        && !visual.equalsIgnoreCase(original))))
+                    smaller=readImage(preferred,null,"",true,1500);
             } catch (Exception | LinkageError unavailable) {
-                Log.i("SecretaryFlow","ink_optical_unavailable");
+                Log.i("SecretaryFlow","ink_optical_unavailable type="+unavailable.getClass().getSimpleName());
             }
-            return InkReading.local(visual,digital);
-        },InkReading.EMPTY,result);
+            Log.i("SecretaryFlow","ink_optical ms="+(android.os.SystemClock.elapsedRealtime()-start)
+                    +" primary="+!visual.isEmpty()+" original="+!original.isEmpty()+" scaled="+!smaller.isEmpty());
+            return InkReading.local(visual,digital,original,smaller);
+        },InkReading.EMPTY,result,16000);
     }
 
-    private static String readImage(byte[] jpeg,NoticeDetail.Request field,String draft) throws Exception {
+    private String readImage(byte[] jpeg,NoticeDetail.Request field,String draft,boolean small,int timeoutMs) throws Exception {
         BitmapFactory.Options bounds=new BitmapFactory.Options();
         bounds.inJustDecodeBounds=true;
         BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
@@ -124,14 +149,17 @@ final class LocalReader {
         bounds.inSampleSize=1;
         // These are short labelled fields. Keep the full resolution for the document
         // service but bound the pixels processed twice by the on-device check.
-        int longest=field==null?1536:1152;
+        int longest=small?384:field==null?1536:1152;
         while (Math.max(bounds.outWidth,bounds.outHeight)/bounds.inSampleSize>longest) bounds.inSampleSize*=2;
+        if (small && bounds.inSampleSize==1) return "";
+        if (textReader==null) textReader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
+        TextRecognizer reader=textReader;
         Bitmap image=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
         if (image==null) return "";
         com.google.android.gms.tasks.Task<Text> reading=null;
-        try (TextRecognizer reader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build())) {
+        try {
             reading=reader.process(InputImage.fromBitmap(image,0));
-            Text original=Tasks.await(reading,6,TimeUnit.SECONDS);
+            Text original=Tasks.await(reading,timeoutMs,TimeUnit.MILLISECONDS);
             if (field==null) return NoticeDetail.inkWord(original.getText());
             // Only use local OCR directly for a single clearly labelled venue. Keep full
             // documents, ambiguous layouts and names on the document recognition path.

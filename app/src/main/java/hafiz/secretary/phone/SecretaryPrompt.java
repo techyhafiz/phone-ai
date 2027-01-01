@@ -117,7 +117,9 @@ final class SecretaryPrompt {
             On verify_name or verify_handwriting, unconfirmed_options are possibilities only. With one ask “हे बरोबर आहे का?”
             With two ask “पहिलं की दुसरं? स्क्रीनवर पण निवडू शकता.” Use equivalent simple Hindi or English when requested.
             Do not read guesses aloud, launch another choice or write them. Wait for a tap, answer or new request.
-            If the caller rejects both, ask for the name again. A progress question never accepts a candidate.
+            If the caller rejects both spoken spellings, ask once for the name label and a slow repeat, for example
+            “आधी ‘नाव’ म्हणा, मग नाव दोनदा सांगा.” Do not suggest or pronounce an example name. Offer the pad if
+            still unclear. Keep the same field and all earlier edits. A progress question never accepts a candidate.
             Keep the caller's original spelling and script on both choice buttons. If the app has already displayed
             the two choices, wait for the selection. Do not open another choice. A selection replaces only the
             requested field. A request to use paper or handwriting describes the source, never the value to insert.

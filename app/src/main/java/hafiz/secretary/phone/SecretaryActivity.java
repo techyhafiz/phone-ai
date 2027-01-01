@@ -906,7 +906,8 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             return;
         }
         live.expectName(turn);
-        live.cue("The short name was unclear. Ask the caller to say the name slowly twice, or offer handwriting.");
+        live.cue("The short name was unclear. Ask for 'the name is' followed by the name twice, in the caller's language. "
+                +"In Marathi: ‘नाव असं म्हणून मग नाव दोनदा सांगा.’ Do not supply a sample name. Offer writing if needed.");
     }
     private Object nameWindow() {
         Object current=voiceWindow();
@@ -1575,6 +1576,17 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             return;
         }
         if (name.equals("read_context")) { done.accept(readContext()); return; }
+        // A model may offer the pad while the caller is repeating a name. A
+        // speculative tool call must not consume the still-open voice answer.
+        // Explicit pad requests, the pen button and the second-failure fallback
+        // still open the pad through their normal paths.
+        if (name.equals("write_word") && session.expectsName()
+                && (nameRetryTurn==session.speechNumber() || checkingName!=null && checkingName==voiceWindow())
+                && !NoticeDetail.requestsPad(NoticeChecks.normal(session.words))) {
+            done.accept(obj("pending",true,"instruction",
+                    "Wait for the spoken name. Do not open the pad or retry this tool while waiting."));
+            return;
+        }
         if (name.equals("choose") && session.expectsName() && !session.expectsOptions() && !resolving
                 && !session.listening && pendingChoice==null) {
             done.accept(obj("pending",true,"instruction","Wait for the requested name. The app checks the caller's spelling and displays any options."));
@@ -1812,7 +1824,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         actions.removeAllViews();
         home();
         live.expectName(nameTurn());
-        if (previous!=null) previous.accept(problem("Neither name. Ask for just the name again."));
+        if (previous!=null) previous.accept(problem("Neither name. Ask once for 'the name is' followed by the name twice, in the caller's language. Do not suggest a name."));
     }
 
     private void approveChecked(JSONObject args,Consumer<JSONObject> done) {

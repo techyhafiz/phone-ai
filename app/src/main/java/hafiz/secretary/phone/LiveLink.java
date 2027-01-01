@@ -934,15 +934,15 @@ final class LiveLink implements CallAudio.Input {
         } else normalized=null;
         recognize(bytes,normalized,prompt,Reading.INK,done);
     }
-    // Preserve the full document allowance. A single field needs time left for
-    // fallback in the same conversation. Retrying a 400 shares that model's slice.
+    // Document requests keep the full timeout per model. A single field gets
+    // one two-minute window. Deadlines are cumulative, so a fast refusal gives
+    // the next reader the unused time. A 400 retry cannot restart a deadline.
     enum Reading {
-        DOCUMENT(OCR_TIMEOUT_SECONDS,OCR_TIMEOUT_SECONDS,OCR_TIMEOUT_SECONDS),
-        VENUE(42,38,22), INK(22,23,15);
-        private final int[] seconds;
-        Reading(int... seconds) { this.seconds=seconds; }
-        long deadline(int index) {
-            return SystemClock.elapsedRealtime()+TimeUnit.SECONDS.toMillis(index<seconds.length?seconds[index]:0);
+        DOCUMENT, VENUE, INK;
+        long deadline(int index,long started) {
+            if (this==DOCUMENT) return SystemClock.elapsedRealtime()+TimeUnit.SECONDS.toMillis(OCR_TIMEOUT_SECONDS);
+            int seconds=switch(index) { case 0 -> 75; case 1 -> 105; default -> OCR_TIMEOUT_SECONDS; };
+            return started+TimeUnit.SECONDS.toMillis(seconds);
         }
     }
     private void recognize(byte[] bytes,byte[] normalized,String prompt,Reading reading,Consumer<String> done) {
@@ -960,9 +960,11 @@ final class LiveLink implements CallAudio.Input {
         String plain=contents.toString();
         String withThinking=obj("contents",contents.optJSONArray("contents"),
                 "generationConfig",obj("thinkingConfig",obj("thinkingLevel","LOW"))).toString();
-        readPhoto(withThinking,plain,reading,0,false,reading.deadline(0),done);
+        long start=SystemClock.elapsedRealtime();
+        readPhoto(withThinking,plain,reading,0,false,start,reading.deadline(0,start),done);
     }
-    private void readPhoto(String json,String plain,Reading reading,int index,boolean triedPlain,long deadline,Consumer<String> done) {
+    private void readPhoto(String json,String plain,Reading reading,int index,boolean triedPlain,long windowStart,
+                           long deadline,Consumer<String> done) {
         if (closed) return;
         if (index==OCR.length) {
             Log.i("SecretaryFlow","ocr_exhausted");
@@ -973,7 +975,7 @@ final class LiveLink implements CallAudio.Input {
         long started=SystemClock.elapsedRealtime();
         long remaining=deadline-started;
         if (remaining<=0 || started<retryOcrAfter[index]) {
-            readPhoto(json,plain,reading,index+1,false,reading.deadline(index+1),done);
+            readPhoto(json,plain,reading,index+1,false,windowStart,reading.deadline(index+1,windowStart),done);
             return;
         }
         Log.i("SecretaryFlow","ocr_start model="+modelName+" idx="+index+" plain="+triedPlain+" payloadBytes="+json.length());
@@ -1033,8 +1035,8 @@ final class LiveLink implements CallAudio.Input {
                     else if (accessDenied) done.accept("");
                     else if (retryPlain && SystemClock.elapsedRealtime()<deadline) {
                         Log.i("SecretaryFlow","ocr_retry_plain model="+modelName);
-                        readPhoto(json,plain,reading,index,true,deadline,done);
-                    } else readPhoto(json,plain,reading,index+1,false,reading.deadline(index+1),done);
+                        readPhoto(json,plain,reading,index,true,windowStart,deadline,done);
+                    } else readPhoto(json,plain,reading,index+1,false,windowStart,reading.deadline(index+1,windowStart),done);
                 });
             }
         });
