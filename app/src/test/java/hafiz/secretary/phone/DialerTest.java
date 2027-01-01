@@ -661,8 +661,11 @@ public class DialerTest {
             byte[] encoded=android.util.Base64.decode(parts.getJSONObject(1).getJSONObject("inlineData").getString("data"),0);
             Bitmap jpeg=android.graphics.BitmapFactory.decodeByteArray(encoded,0,encoded.length);
             assertNotNull(jpeg);
-            int offset=(jpeg.getWidth()-ink.getWidth())/2;
-            assertTrue(android.graphics.Color.red(jpeg.getPixel(150+offset,110+offset))<120);
+            assertTrue(jpeg.getWidth()<ink.getWidth());
+            int center=jpeg.getWidth()/2;
+            // Both the detached vowel and the bottom stroke survive the tight crop.
+            assertTrue(android.graphics.Color.red(jpeg.getPixel(center,jpeg.getHeight()/2-13))<120);
+            assertTrue(android.graphics.Color.red(jpeg.getPixel(center+20,jpeg.getHeight()/2+15))<120);
             assertTrue(android.graphics.Color.red(jpeg.getPixel(10,10))>230);
             assertEquals("",new org.json.JSONObject(a.snapshot()).getString("selected_detail"));
             click(a,"बरोबर आहे");
@@ -744,6 +747,29 @@ public class DialerTest {
             a.onRequestPermissionsResult(21,new String[]{android.Manifest.permission.RECORD_AUDIO},new int[]{-1});
             render(a,"mic-permission","Close","App settings","Call ended");
             assertNull(find(a.getWindow().getDecorView(),"Mute"));
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void lateHandwritingResultNeverSwapsTheWordUnderTheCallersFinger() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            click(a,"लिहा");
+            WordEntry editor=org.robolectric.util.ReflectionHelpers.getField(a,"wordEntry");
+            editor.recognized(0,"रश्मी");
+            editor.offerAlternative(-1,"अमृता");
+            assertNull(find(a.getWindow().getDecorView(),"अमृता"));
+            editor.offerAlternative(0,"रश्मि");
+            var first=(TextView)org.robolectric.util.ReflectionHelpers.getField(editor,"exact");
+            assertEquals("रश्मी",first.getText().toString());
+            click(a,"रश्मि");
+            assertEquals("रश्मि",first.getText().toString());
+            editor.offerAlternative(0,"अनिता");
+            assertEquals("रश्मि",first.getText().toString());
+            assertEquals("",new org.json.JSONObject(a.snapshot()).optString("selected_detail"));
+            click(a,"बरोबर आहे");
+            assertEquals("रश्मि",new org.json.JSONObject(a.snapshot()).getString("selected_detail"));
         }
     }
 

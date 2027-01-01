@@ -217,6 +217,7 @@ final class NoticeSession {
             return true;
         }
     }
+    SecretaryStore.DraftVersion storedVersion() { return stored; }
     void invalidate() { turn.revoke(); }
     void gap() {
         revoke();

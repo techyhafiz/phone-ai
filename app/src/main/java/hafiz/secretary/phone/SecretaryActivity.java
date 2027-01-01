@@ -1946,10 +1946,13 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         cutOldSpeech();
         status("Saving…");
         int savedRevision=session.revision;
+        var approvedVersion=session.storedVersion();
+        android.content.Context appContext=getApplicationContext();
         SecretaryStore.STORAGE_IO.execute(() -> {
             try {
-                int n=SecretaryStore.save(getApplicationContext(),text,sign,cleanRef,
-                        () -> !ended && op==operation && (!sign || ink==SecretaryStore.inkVersion()));
+                int n=SecretaryStore.save(appContext,text,sign,cleanRef,
+                        () -> !ended && op==operation && (!sign || ink==SecretaryStore.inkVersion())
+                                && approvedVersion.equals(SecretaryStore.draftVersion(appContext)));
                 runOnUiThread(() -> {
                     if (ended) return;
                     saving=false;

@@ -56,6 +56,8 @@ final class LiveLink implements CallAudio.Input {
     private long userSpokeAt;
     private boolean stallFlushed;
     private Call activePhoto;
+    private VisualRead visual;
+    private final Runnable readingTimeout=()->finishVisual("");
 
     LiveLink(SecretaryActivity ui, String key) { this(ui,key,new OkHttpClient.Builder()); }
     LiveLink(SecretaryActivity ui, String key, OkHttpClient.Builder transport) {
@@ -850,7 +852,19 @@ final class LiveLink implements CallAudio.Input {
                 reply(id,function,result);
             };
             if (held) reply.accept(obj("paused",true,"instruction","Phone call. Stay silent. No actions."));
-            else ui.tool(function,args,reply);
+            else if ("return_reading".equals(function)) {
+                VisualRead request=visual;
+                if (request==null || !request.matches(args,SystemClock.elapsedRealtime())) {
+                    reply.accept(obj("ignored",true,"instruction","Expired or unrelated reading. Do not retry."));
+                } else {
+                    String candidate=request.validate(args.optString("text"));
+                    reply.accept(obj("received",true,"instruction","Wait for the app. This is not an edit or approval."));
+                    if (request==visual) finishVisual(candidate);
+                }
+            } else if (visual!=null && !"read_context".equals(function) && !"show".equals(function)
+                    && !"photo".equals(function)) {
+                reply.accept(obj("pending",true,"instruction","Waiting for the visual reading. Do not perform other actions."));
+            } else ui.tool(function,args,reply);
             // Photos and selections can outlast the Duplex tool response window.
             boolean visual=switch (function) {
                 case "photo", "choose", "write_word" -> true;
@@ -912,6 +926,7 @@ final class LiveLink implements CallAudio.Input {
             if (stopped) return false;
             ready=false;
             stopped=true;
+            if (!stt && this==voice && visual!=null) finishVisual("");
             main.removeCallbacks(setupDeadline);
             main.removeCallbacks(rotation);
             main.removeCallbacks(stableVoice);
@@ -933,8 +948,47 @@ final class LiveLink implements CallAudio.Input {
     }
 
     void cancelPhoto() {
+        main.removeCallbacks(readingTimeout);
+        if (visual!=null) visual.cancel();
+        visual=null;
         if (activePhoto!=null) activePhoto.cancel();
         activePhoto=null;
+    }
+    private void finishVisual(String text) {
+        VisualRead request=visual;
+        if (request==null) return;
+        main.removeCallbacks(readingTimeout);
+        visual=null;
+        if (!closed && !held) request.complete(text);
+        else request.cancel();
+    }
+    private void readInCall(byte[] jpeg,Reading kind,long start,Consumer<String> done) {
+        Socket v=voice;
+        long now=SystemClock.elapsedRealtime();
+        long limit=Math.min(start+120000,now+12000);
+        if (limit-now<2200 || v==null || !readyForCallAudio() || !v.current() || ui==null
+                || v.ws.queueSize()>4096 || visual!=null) { done.accept(""); return; }
+        VisualRead request=new VisualRead(kind==Reading.VENUE,limit,done);
+        visual=request;
+        main.postDelayed(readingTimeout,limit-now);
+        SecretaryStore.STORAGE_READ.execute(()->{
+            byte[] frame;
+            try { frame=VisualRead.thumbnail(jpeg); }
+            catch (RuntimeException failure) { frame=null; }
+            String b64=frame==null?"":Base64.encodeToString(frame,Base64.NO_WRAP);
+            main.post(()->{
+                if (request!=visual) return;
+                if (b64.isEmpty() || !request.active(SystemClock.elapsedRealtime()) || !v.current()
+                        || !readyForCallAudio() || v.ws.queueSize()>4096) { finishVisual(""); return; }
+                JSONObject packet=v.duplex
+                        ?obj("event_type","input.video.append","mime_type","image/jpeg","data",b64)
+                        :obj("realtimeInput",obj("video",obj("mimeType","image/jpeg","data",b64)));
+                if (!v.postControl(packet)) { finishVisual(""); return; }
+                cardTime=SystemClock.elapsedRealtime();
+                Log.i("SecretaryFlow","in_call_reading field="+kind);
+                cue(request.instruction());
+            });
+        });
     }
     void photo(byte[] bytes, Consumer<String> done) {
         recognize(bytes,null,PHOTO,Reading.DOCUMENT,done);
@@ -981,7 +1035,12 @@ final class LiveLink implements CallAudio.Input {
         String withThinking=obj("contents",contents.optJSONArray("contents"),
                 "generationConfig",obj("thinkingConfig",obj("thinkingLevel","LOW"))).toString();
         long start=SystemClock.elapsedRealtime();
-        readPhoto(withThinking,plain,reading,0,false,start,reading.deadline(0,start),done);
+        readPhoto(withThinking,plain,reading,0,false,start,reading.deadline(0,start),text->{
+            if (text==null) done.accept(""); // access denied; never try another route
+            else if (text.isEmpty() && reading!=Reading.DOCUMENT)
+                readInCall(normalized==null?bytes:normalized,reading,start,done);
+            else done.accept(text);
+        });
     }
     private void readPhoto(String json,String plain,Reading reading,int index,boolean triedPlain,long windowStart,
                            long deadline,Consumer<String> done) {
@@ -1047,7 +1106,7 @@ final class LiveLink implements CallAudio.Input {
                     activePhoto=null;
                     boolean unusable=reading==Reading.INK && NoticeDetail.wordReadings(result).length==0;
                     if (!result.isEmpty() && !unusable) done.accept(result);
-                    else if (accessDenied) done.accept("");
+                    else if (accessDenied) done.accept(null);
                     else if (retryPlain && SystemClock.elapsedRealtime()<deadline) {
                         Log.i("SecretaryFlow","ocr_retry_plain model="+modelName);
                         readPhoto(json,plain,reading,index,true,windowStart,deadline,done);

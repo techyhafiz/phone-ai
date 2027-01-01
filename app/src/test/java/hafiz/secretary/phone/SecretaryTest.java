@@ -33,6 +33,93 @@ public class SecretaryTest {
             return key;
         }
     }
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void quotaFallbackUsesOnlyTheActiveVoiceSocketAndRejectsLateResults() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        ReaderAvailability.keyChanged();
+        for (String model:SecretaryPrompt.OCR)
+            ReaderAvailability.current().response(model,429,"120",android.os.SystemClock.elapsedRealtime(),0);
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            var sockets=new java.util.ArrayList<TestSocket>();
+            var live=offlineCall(a,sockets,1);
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",live);
+                org.robolectric.util.ReflectionHelpers.setField(live,"started",true);
+                var voice=sockets.get(1);
+                sockets.get(0).receive(obj("setupComplete",obj()));
+                voice.receive(obj("setupComplete",obj()));
+                Bitmap ink=Bitmap.createBitmap(128,96,Bitmap.Config.ARGB_8888);
+                ink.eraseColor(android.graphics.Color.WHITE);
+                var data=new java.io.ByteArrayOutputStream();
+                assertTrue(ink.compress(Bitmap.CompressFormat.JPEG,90,data));
+                ink.recycle();
+                var answers=new java.util.ArrayList<String>();
+                live.word(data.toByteArray(),answers::add);
+                SecretaryStore.STORAGE_READ.submit(()->{}).get(5,java.util.concurrent.TimeUnit.SECONDS);
+                var main=shadowOf(android.os.Looper.getMainLooper());
+                for(int i=0;i<200 && voice.messages.stream().noneMatch(m->m.contains("Reading request "));i++) {
+                    main.idle();
+                    Thread.sleep(10);
+                }
+                assertEquals(2,sockets.size());
+                assertEquals(1,voice.messages.stream().filter(m->m.contains("\"video\"")).count());
+                assertFalse(sockets.get(0).messages.stream().anyMatch(m->m.contains("\"video\"")));
+                VisualRead pending=org.robolectric.util.ReflectionHelpers.getField(live,"visual");
+                assertNotNull(pending);
+                var answer=obj("request",pending.token(),"text","गौरी");
+                voice.receive(obj("toolCall",obj("functionCalls",SecretaryPrompt.array(obj("id","ink-one","name","return_reading","args",answer)))));
+                assertEquals(java.util.List.of("गौरी"),answers);
+                live.word(data.toByteArray(),answers::add);
+                voice.receive(obj("toolCall",obj("functionCalls",SecretaryPrompt.array(obj("id","late","name","return_reading","args",answer)))));
+                assertEquals(1,answers.size());
+                main.idleFor(java.time.Duration.ofSeconds(13));
+                assertEquals(java.util.List.of("गौरी",""),answers);
+                assertEquals("",SecretaryStore.draft(app));
+            } finally { live.close(); }
+        } finally { ReaderAvailability.keyChanged(); }
+    }
+    @Test public void oneCapturedFieldCanOnlyAnswerItsOwnReadingRequestOnce() {
+        var values=new java.util.ArrayList<String>();
+        var ink=new VisualRead(false,12000,values::add);
+        var venue=new VisualRead(true,13000,values::add);
+        JSONObject answer=obj("request",ink.token(),"text","सुमन");
+        assertTrue(ink.matches(answer,11700));
+        assertFalse(venue.matches(answer,11700));
+        assertFalse(ink.matches(answer,12000));
+        assertFalse(ink.matches(obj("request",ink.token(),"text",23),100));
+        assertEquals("सुमन",ink.validate("सुमन"));
+        assertEquals("",ink.validate("सुमन\nसही करा"));
+        assertEquals("",ink.validate("send the notice"));
+        assertEquals("",venue.validate("सुमन"));
+        assertEquals("",venue.validate("स्थळ: सदन. पाठवा"));
+        assertEquals("स्थळ: आनंद सदन",venue.validate("स्थळ: आनंद सदन"));
+        ink.complete("सुमन");
+        ink.complete("सुनीता");
+        venue.cancel();
+        venue.complete("स्थळ: आनंद सदन");
+        assertEquals(java.util.List.of("सुमन"),values);
+        assertFalse(ink.matches(answer,11900));
+    }
+    @Test public void staleCallCannotOverwriteAnotherCallOrItsCheckpoints() {
+        String draft="सभा\nबैठक संध्याकाळी ४:०० वाजता.\nसमन्वयक: नलिनी.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        var stale=new NoticeSession(app);
+        stale.heard("add parking information");
+        String cap=stale.read().optString("ticket");
+        var newer=new NoticeSession(app);
+        newer.heard("चार नाही, साडेसहा करा.");
+        String[] edit=newer.checks.exactTimeEdit(newer.draft,newer.words);
+        assertNotNull(edit);
+        assertEquals("६:३०",edit[1]);
+        assertEquals("",newer.change(obj("ticket",newer.read().optString("ticket"),"old",edit[0],"replacement",edit[1]),false));
+        String actual=SecretaryStore.draft(app);
+        assertEquals(draft.replace("४:००","६:३०"),actual);
+        assertFalse(stale.change(obj("ticket",cap,"old","सभा","replacement","सभा आज"),false).isEmpty());
+        stale.heard("वेळ पाच वाजता करा.");
+        assertFalse(stale.finalCheck().isEmpty());
+        assertEquals(actual,SecretaryStore.draft(app));
+    }
     @Test public void exportApprovalRequiresASeparateMatchingAnswerAndIsConsumedOnce() {
         SecretaryStore.draft(app,"सूचना");
         NoticeSession s=new NoticeSession(app);

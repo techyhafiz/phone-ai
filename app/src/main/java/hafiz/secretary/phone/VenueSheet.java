@@ -18,7 +18,9 @@ final class VenueSheet {
         double angle=tilt(source);
         double a=Math.abs(Math.toRadians(angle));
         double fw=w*Math.cos(a)+h*Math.sin(a),fh=h*Math.cos(a)+w*Math.sin(a);
-        float factor=(float)Math.min(2,Math.min(1136/fw,640/fh));
+        // Keep labelled text legible without forcing the detector to shrink a
+        // three-page image on low-memory phones.
+        float factor=(float)Math.min(1.5,Math.min(760/fw,480/fh));
         int bandWidth=(int)Math.ceil(fw*factor)+36;
         bandHeight=(int)Math.ceil(fh*factor)+40;
         image=Bitmap.createBitmap(bandWidth,VIEWS*bandHeight,Bitmap.Config.ARGB_8888);
