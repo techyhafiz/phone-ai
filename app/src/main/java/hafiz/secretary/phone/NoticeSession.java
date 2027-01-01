@@ -182,6 +182,10 @@ final class NoticeSession {
                 || NoticeDetail.refersToInput(NoticeChecks.normal(value))) return false;
         return checks.isExplicitClockChange(draft,value);
     }
+    boolean canRecoverReadback(String value) {
+        return !draft.isEmpty() && !approved() && !correctionPending() && detailRequest==null
+                && detailEdit==null && NoticeDetail.detailReadback(value);
+    }
     private void checkpoint() {
         revision++;
         if (!draft.isEmpty()) storageFailed=!SecretaryStore.draft(context,draft,checks.json().toString());
@@ -327,6 +331,13 @@ final class NoticeSession {
         boolean stop=STOP.matcher(stripNoChangesLead(value)).find();
         displayOnly="";
         if (selection) { revoke(); return false; }
+        if (NoticeDetail.detailReadback(value)) {
+            // Asking to hear the confirmed details cannot authorize any edits,
+            // approval, signature or sharing, even if the audio was recovered.
+            consumedEditPermit=editPermit;
+            revoke();
+            return false;
+        }
         NoticeDetail.Request next=NoticeDetail.request(value);
         displayOnly=NoticeDetail.displayValue(value,draft);
         if (!displayOnly.isEmpty()) {
@@ -466,6 +477,7 @@ final class NoticeSession {
         else if (processing!=0) instruction="Reading is in progress. If asked give progress only. Do not start again.";
         else if (waitingCamera) instruction="Wait for the photo already requested. Do not open a second camera.";
         else if (waitingChoice) instruction="Use the current screen. Wait for one selection or a new request. Never guess or write.";
+        else if (NoticeDetail.detailReadback(words)) instruction="Read only the requested details aloud now from the current draft, in the caller's language. Preserve the actual names and time. Do not edit or ask for approval.";
         else if (ticket.isEmpty()) instruction="No finalized words available. Wait or ask the caller to repeat.";
         else if (approved()) instruction=speechId>approvedAt && signatureAnswer(words)!=null
                 ? "The caller answered the signature question. Call finish now."

@@ -807,16 +807,34 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     }
     private void clearPendingListening() {
         if (ended || session==null) return;
+        if (pendingMeaningfulSpeech && recoverCallerTurn(true)) return;
         if (pendingMeaningfulSpeech && session.expectsName()) {
             session.clearListening();
             if (readingClip && checkingName==voiceWindow()) return;
             if (checkingName==voiceWindow() && checkingName!=null) finishName(checkingName);
             else retryShortName(nameTurn());
-        } else if (pendingMeaningfulSpeech) session.gap();
+        } else if (pendingMeaningfulSpeech) {
+            Log.i("SecretaryFlow","speech_gap reason=interim_timeout");
+            session.gap();
+        }
         else session.clearListening();
         pendingMeaningfulSpeech=false;
     }
     private boolean pendingMeaningfulSpeech;
+    private record CallerTurn(Object window,int revision,int audioTurn,String text,long received) {}
+    private CallerTurn pendingCaller;
+    private int audioTurn;
+    private String lastPartial="";
+    private final Runnable recoverFinal=() -> recoverCallerTurn(false);
+    void callerStarted() {
+        audioTurn++;
+        lastPartial="";
+        forgetCaller();
+    }
+    private void forgetCaller() {
+        pendingCaller=null;
+        handler.removeCallbacks(recoverFinal);
+    }
     private int nameRetryTurn=-1;
     private Object checkingName;
     private String primaryName="",secondaryName="";
@@ -839,13 +857,42 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (window==null || window!=voiceWindow() || words.isEmpty()) return;
         if (session.expectsName()) {
             backupName(nameTurn(),words);
-        } else if (session.canRecoverClock(words)) {
-            handler.postDelayed(() -> {
-                if (window!=voiceWindow() || session.listening || !session.canRecoverClock(words)) return;
-                Log.i("SecretaryFlow","clock_from_final_voice_transcript");
-                transcript(words);
-            },1100);
+        } else if (session.canRecoverClock(words) || session.canRecoverReadback(words)) {
+            forgetCaller();
+            pendingCaller=new CallerTurn(window,session.revision,audioTurn,words,SystemClock.elapsedRealtime());
+            handler.postDelayed(recoverFinal,1100);
         }
+    }
+    private boolean recoverCallerTurn(boolean silenceTimeout) {
+        CallerTurn pending=pendingCaller;
+        if (pending==null) return false;
+        long age=SystemClock.elapsedRealtime()-pending.received();
+        if (pending.window()!=voiceWindow() || pending.revision()!=session.revision
+                || pending.audioTurn()!=audioTurn || age>4500) {
+            forgetCaller();
+            return false;
+        }
+        if (session.listening && !silenceTimeout) return false;
+        if (age<1100 && !silenceTimeout) {
+            handler.removeCallbacks(recoverFinal);
+            handler.postDelayed(recoverFinal,1100-age);
+            return false;
+        }
+        forgetCaller();
+        String value=pending.text();
+        boolean clock=session.canRecoverClock(value);
+        if (!clock && !session.canRecoverReadback(value)) return false;
+        if (isAssistantEcho(value,SystemClock.elapsedRealtime())) return false;
+        if (!lastPartial.isEmpty() && (NoticeSession.cancelsInput(lastPartial)
+                || NoticeSession.sendRequest(lastPartial) || NoticeSession.explicitIssue(lastPartial)
+                || session.checks.disagreesWithClock(session.draft,value,lastPartial))) {
+            Log.i("SecretaryFlow","speech_recovery conflict=true");
+            if (live!=null) live.cue("The last detail was unclear. Ask once for only the intended detail. Keep the draft unchanged.");
+            return false;
+        }
+        Log.i("SecretaryFlow","speech_recovery type="+(clock?"clock":"readback")+" age_ms="+age);
+        transcript(value);
+        return true;
     }
     private void retryShortName(int turn) {
         if (turn<0 || turn!=nameTurn() || live==null) return;
@@ -894,6 +941,8 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     void finalSpeech(String words) {
         String clean=NoticeDetail.trimBoundary(words);
         if (clean.isEmpty()) { interimDone(); return; }
+        forgetCaller();
+        lastPartial="";
         words=clean;
         if ((nameChoices && wordEntry==null || nameTurn()>=0) && !session.approved()
                 && !held && !ended && visible && !isAssistantEcho(words,SystemClock.elapsedRealtime())) {
@@ -1021,6 +1070,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (ended || session==null) return;
         boolean interruptedEdit=session.listening && session.correctionPending() && !session.editedForInput();
         session.clearListening();
+        if (pendingCaller!=null && recoverCallerTurn(false)) return;
         if (checkingName!=null && checkingName==voiceWindow() && !readingClip
                 && (clipNames.length>0 || !secondaryName.isEmpty())) {
             Object current=checkingName;
@@ -1038,6 +1088,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         boolean filler=partial.trim().matches("(?i)(?:अं|हं|हूँ|अह|um+|uh+|hmm+)[.!?।]*");
         if (approving && filler) return;
         pendingMeaningfulSpeech|=!partial.trim().isEmpty() && !filler;
+        if (!partial.isEmpty() && !filler && partial.length()<=200) lastPartial=partial;
         if (!session.draft.isEmpty() && (NoticeSession.correcting(partial) || NoticeSession.explicitIssue(partial))
                 && audio!=null && audio.speaking()) cutOldSpeech();
         session.interim();
@@ -1115,7 +1166,8 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (spoken.isEmpty()) return false;
         String heard=echoKey(comparable);
         if (heard.length()>=10 && (" "+spoken+" ").contains(" "+heard+" ")) return true;
-        if (SigningGuide.requestsLanguage(text) || NoticeSession.correcting(text) || NoticeSession.explicitIssue(text)) return false;
+        if (SigningGuide.requestsLanguage(text) || NoticeSession.correcting(text) || NoticeSession.explicitIssue(text)
+                || NoticeDetail.detailReadback(text)) return false;
         String[] words=heard.split(" ");
         if (words.length>=3) {
             int matched=0;
@@ -1126,6 +1178,8 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     }
     void transcript(String text) {
         if (ended || held) return;
+        forgetCaller();
+        lastPartial="";
         handler.removeCallbacks(clearListening);
         pendingMeaningfulSpeech=false;
         long now=SystemClock.elapsedRealtime();
@@ -1133,7 +1187,11 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         boolean echo=isAssistantEcho(text,now);
         boolean repeated=(comparable.length()>=5 || session.editedForInput())
                 && comparable.equals(lastFinalSpeech) && now-lastFinalSpeechAt<1550;
-        if (echo || repeated) { session.ignoreTranscript(); return; }
+        if (echo || repeated) {
+            Log.i("SecretaryFlow","speech_ignored reason="+(echo?"echo":"repeat"));
+            session.ignoreTranscript();
+            return;
+        }
         lastFinalSpeech=comparable;
         lastFinalSpeechAt=now;
         if (live!=null && canExpectVoiceReply()) live.noteUserSpeech();
@@ -1457,6 +1515,8 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         }
     }
     void transcriptionGap() {
+        forgetCaller();
+        lastPartial="";
         resetEnglishReply();
         if (nameChoices && wordEntry==null) {
             dismissWord();
@@ -1467,6 +1527,8 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         if (shareId==0) cancelHandoff();
     }
     void connectionChanged() {
+        forgetCaller();
+        lastPartial="";
         resetEnglishReply();
         interrupted();
         session.gap();
@@ -2013,7 +2075,8 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         session.processing=SystemClock.elapsedRealtime();
         int id=++scanGeneration;
         class Results {
-            String device=localReader==null?"":null, online, alternate="";
+            InkReading device=localReader==null?InkReading.EMPTY:null;
+            String online, alternate="";
             boolean offered;
             void ready() {
                 if (ended || held || editor!=wordEntry || id!=scanGeneration) return;
@@ -2021,27 +2084,24 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                     if (online!=null && device!=null) {
                         editor.offerAlternative(scanId,online);
                         editor.offerAlternative(scanId,alternate);
-                        editor.offerAlternative(scanId,device);
+                        if (!online.equalsIgnoreCase(device.first())) editor.offerAlternative(scanId,device.first());
                         editor.checkingMore(scanId,false);
                         scanGeneration++;
                     }
                     return;
                 }
-                boolean clear=online!=null && !online.isEmpty() && !online.contains("[?]");
-                if (!clear && (device==null || device.isEmpty() && online==null)) return;
-                if (online==null && !allowLocal) return;
+                boolean clear=online!=null && !online.isEmpty();
+                if (!clear && device==null) return;
+                // An uncorroborated optical guess stays provisional. A delayed
+                // service can still produce a better reading before confirmation.
+                if (online==null && (!allowLocal || !device.corroborated())) return;
                 offered=true;
                 session.processing=0;
-                String primary=clear?online:device;
-                String other=!alternate.isEmpty()?alternate:device==null?"":device;
-                // When the pen and the visual reader agree on the second spelling,
-                // present it first. Never switch a spelling already on the screen.
-                if (clear && !alternate.isEmpty() && alternate.equalsIgnoreCase(device)) {
-                    other=primary;
-                    primary=device;
-                }
-                Log.i("SecretaryFlow","ink_first source="+(clear?"online":primary.isEmpty()?"none":"device"));
-                editor.recognized(scanId,primary,other);
+                InkReading local=device==null?InkReading.EMPTY:device;
+                InkReading reading=clear?local.withOnline(online,alternate):local;
+                Log.i("SecretaryFlow","ink_first source="+(clear?"online":reading.first().isEmpty()?"none":"device")
+                        +" corroborated="+reading.corroborated());
+                editor.recognized(scanId,reading.first(),reading.other());
                 if (online==null) editor.checkingMore(scanId,true);
                 if (!editor.reading().isEmpty() && live!=null && visible)
                     live.cue("The handwriting is on screen for checking. Ask once for a tap or spoken selection. Do not read out a guess. Wait.");
@@ -2052,11 +2112,8 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         Results results=new Results();
         if (localReader!=null) {
             var strokes=editor.strokes();
-            // An image-only reading is weaker than a continuous sequence of pen strokes.
-            // Allow the second opinion time to arrive, then offer a tentative result.
-            long grace=LocalReader.usesStrokes(strokes)?2800:9000;
-            handler.postDelayed(() -> { results.allowLocal=true; results.ready(); },grace);
-            localReader.word(strokes,jpeg,normalized,text -> {
+            handler.postDelayed(() -> { results.allowLocal=true; results.ready(); },1800);
+            localReader.readInk(strokes,jpeg,normalized,text -> {
                 results.device=text;
                 results.ready();
             });
@@ -2245,11 +2302,12 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             }
         };
         NoticeDetail.Request request=session.photoRequest();
-        if (localReader!=null && request!=null && request.field()==NoticeDetail.Field.VENUE) {
+        if (request!=null && request.field()==NoticeDetail.Field.VENUE) {
+            if (localReader==null) { live.venue(jpeg,finish); return; }
             localReader.photo(jpeg,request,session.draft,text -> {
                 if (ended || held || pendingPhoto==null || id!=scanGeneration) return;
                 Log.i("SecretaryFlow","photo_local match="+!text.isEmpty());
-                if (text.isEmpty()) live.photo(jpeg,finish);
+                if (text.isEmpty()) live.venue(jpeg,finish);
                 else finish.accept(text);
             });
         } else live.photo(jpeg,finish);

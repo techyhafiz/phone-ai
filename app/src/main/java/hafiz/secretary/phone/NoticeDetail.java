@@ -69,8 +69,19 @@ final class NoticeDetail {
     static boolean requestsReadback(String words) {
         String s=NoticeChecks.normal(words);
         return (field(s)!=null || s.matches(".*(?:वेळ|समय|\\btime\\b).*"))
-                && s.matches(".*(?:सांगा|दाखव|वाचून|बताओ|सुनाओ|दिखा|\\b(?:read|show|repeat)\\b).*")
+                && s.matches(".*(?:सांग(?:ा)?(?:\\s|[.!?।,]|$)|दाखव|वाचून|बताओ|सुनाओ|दिखा|\\b(?:read|show|repeat)\\b).*")
                 && !REQUEST.matcher(s).find() && !refersToInput(s) && !NoticeSession.correcting(words);
+    }
+    // A secondary transcript may only ask for information already in the draft.
+    // Require both a named detail and a read verb. Reject compound action requests.
+    static boolean detailReadback(String words) {
+        if (words.length()>200 || !requestsReadback(words) || NoticeSession.cancelsInput(words)
+                || NoticeSession.sendRequest(words) || NoticeSession.explicitIssue(words)
+                || NoticeSession.asksForNewDraft(words)) return false;
+        String s=NoticeChecks.normal(words);
+        return s.matches(".*(?:सांग(?:ा)?|वाचून|बताओ|सुनाओ|\\b(?:read|repeat)\\b).*")
+                && !s.matches(".*(?:नको|नका|रद्द|सही|स्वाक्षरी|सेव्ह|पाठव|काढा|जोड|हटाओ|भेज|बदल|नहीं|मत |"
+                    +"\\b(?:sign|send|save|undo|remove|delete|replace|change|update|add|don't|not|never)\\b).*");
     }
     static Request request(String words) {
         String s=NoticeChecks.normal(words);

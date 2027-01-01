@@ -46,6 +46,26 @@ final class NoticeChecks {
         NoticeChecks trial=restore(json().toString());
         return trial.listen(words,draft,true) && trial.exactTimeEdit(draft,words)!=null;
     }
+    // Partials may veto a conflicting recovery but never supply an edit themselves.
+    boolean disagreesWithClock(String draft,String finalWords,String partial) {
+        if (!isExplicitClockChange(draft,finalWords)) return false;
+        String[] request=TO.split(timeSpeech(normal(finalWords)));
+        String[] heard=TO.split(timeSpeech(normal(partial)));
+        if (heard.length>2) return true;
+        Matcher from=TIME.matcher(request[0]),to=TIME.matcher(request[1]);
+        if (!from.find() || !to.find()) return true;
+        String old=clock(from),wanted=clock(to);
+        for (int part=0;part<heard.length;part++) {
+            Matcher m=TIME.matcher(heard[part]);
+            while (m.find()) {
+                String at=clock(m);
+                boolean sameOld=matches(at,old) || matches(old,at);
+                boolean sameNew=matches(at,wanted) || matches(wanted,at);
+                if (heard.length==2 ? (part==0?!sameOld:!sameNew) : !sameOld && !sameNew) return true;
+            }
+        }
+        return false;
+    }
     // Only edit a single unambiguous meeting time. A stated old time must match the draft.
     String[] exactTimeEdit(String draft,String words) {
         if (!unresolved || alternatives!=null || pending.size()!=1 || !pending.containsKey("time")

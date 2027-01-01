@@ -45,27 +45,27 @@ final class LocalReader {
             Log.i("SecretaryFlow","ink_model_unavailable");
         }
     }
-    private void run(java.util.concurrent.Callable<String> read,Consumer<String> result) {
+    private <T> void run(java.util.concurrent.Callable<T> read,T fallback,Consumer<T> result) {
         if (closed) return;
         int id=++generation;
         // The local reader is optional. Never let initialization hold up a network fallback.
-        Runnable deadline=() -> deliver(id,"",result);
+        Runnable deadline=() -> deliver(id,fallback,result);
         main.postDelayed(deadline,9000);
         worker.execute(() -> {
             if (id!=generation) return;
-            String text="";
+            T text=fallback;
             try { text=read.call(); }
             catch (Exception | LinkageError e) {
                 Log.i("SecretaryFlow","local_reader_unavailable type="+e.getClass().getSimpleName());
             }
-            String value=text;
+            T value=text;
             main.post(() -> {
                 main.removeCallbacks(deadline);
                 deliver(id,value,result);
             });
         });
     }
-    private void deliver(int id,String value,Consumer<String> result) {
+    private <T> void deliver(int id,T value,Consumer<T> result) {
         if (closed || id!=generation) return;
         generation++;
         result.accept(value);
@@ -74,20 +74,23 @@ final class LocalReader {
     void close() { closed=true; cancel(); worker.shutdownNow(); }
 
     void photo(byte[] jpeg,NoticeDetail.Request field,String draft,Consumer<String> result) {
-        run(() -> readImage(jpeg,field,draft),result);
+        run(() -> readImage(jpeg,field,draft),"",result);
     }
 
-    static boolean usesStrokes(Ink ink) { return ink!=null && ink.getStrokes().size()<=20; }
+    static boolean usesStrokes(Ink ink) { return ink!=null && !ink.getStrokes().isEmpty(); }
 
     void word(Ink ink,byte[] jpeg,Consumer<String> result) {
         word(ink,jpeg,null,result);
     }
     void word(Ink ink,byte[] jpeg,byte[] normalized,Consumer<String> result) {
+        readInk(ink,jpeg,normalized,reading -> result.accept(reading.first()));
+    }
+    void readInk(Ink ink,byte[] jpeg,byte[] normalized,Consumer<InkReading> result) {
         var current=model;
         run(() -> {
             String digital="";
-            // A pad made from many disconnected fragments loses normal stroke order.
-            // Use the visible glyphs in that case, as we do after using the eraser.
+            // Stroke order and the visible image are independent evidence. Even a
+            // long sequence can corroborate the image, but cannot override it alone.
             if (current!=null && usesStrokes(ink)) {
                 try {
                     if (Tasks.await(RemoteModelManager.getInstance().isModelDownloaded(current),600,TimeUnit.MILLISECONDS)) {
@@ -101,13 +104,15 @@ final class LocalReader {
                     Log.i("SecretaryFlow","ink_unavailable");
                 }
             }
-            if (!digital.isEmpty()) return digital;
-            if (normalized!=null) {
-                String regular=readImage(normalized,null,"");
-                if (!regular.isEmpty()) return regular;
+            String visual="";
+            try {
+                visual=readImage(normalized==null?jpeg:normalized,null,"");
+                if (normalized!=null && visual.isEmpty()) visual=readImage(jpeg,null,"");
+            } catch (Exception | LinkageError unavailable) {
+                Log.i("SecretaryFlow","ink_optical_unavailable");
             }
-            return readImage(jpeg,null,"");
-        },result);
+            return InkReading.local(visual,digital);
+        },InkReading.EMPTY,result);
     }
 
     private static String readImage(byte[] jpeg,NoticeDetail.Request field,String draft) throws Exception {
