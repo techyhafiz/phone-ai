@@ -135,26 +135,26 @@ def main():
     result = [score(i, records.get(i, {}), fixtures) for i in CASES]
     print('## Secretary notice retest')
     print('Each column counts successes out of 50. A missing or disconnected case cannot pass. '
-          'Baseline 53122022304. Both runs disable automatic voice retries.')
+          'Baseline 53138310941. Both runs disable automatic voice retries.')
     print()
     print('| Measure | Previous | This run |')
     print('|---|---:|---:|')
     for field, title, before in [
         ('connected', 'Both services connected', 50),
         ('strict', 'Passed every original check', 0),
-        ('complete_with_at_most_one_clarification', 'Passed with at most one clarification', 25),
-        ('exact_final_fields', 'All expected final fields retained', 36),
+        ('complete_with_at_most_one_clarification', 'Passed with at most one clarification', 11),
+        ('exact_final_fields', 'All expected final fields retained', 14),
         ('voice_add', 'Spoken addition', 50),
-        ('clocks', 'All three time corrections', 42),
-        ('photo_venue_change', 'Venue applied from photo', 47),
+        ('clocks', 'All three time corrections', 45),
+        ('photo_venue_change', 'Venue applied from photo', 34),
         ('bare_name', 'Name alone applied immediately', 0),
-        ('correct_spoken_name', 'Name correct including one clarification', 50),
+        ('correct_spoken_name', 'Name correct including one clarification', 48),
         ('unexpected_change_before_confirmation', 'Unexpected draft changes (lower is better)', 0),
         ('two_options', 'Both options displayed', 50),
         ('choice_applied', 'Choice applied', 50),
-        ('handwriting_recognition', 'First handwriting reading', 37),
-        ('handwriting_correction', 'Handwriting applied', 37),
-        ('read_corrected_details', 'Readback response', 41),
+        ('handwriting_recognition', 'First handwriting reading', 20),
+        ('handwriting_correction', 'Handwriting applied', 20),
+        ('read_corrected_details', 'Readback response', 48),
         ('original_transcribe_socket', 'Original transcription socket', 50),
         ('voice_socket_still_open', 'Voice socket open at end', 50),
     ]:

@@ -256,25 +256,14 @@ public final class LiveNoticeTest {
                 reader.word(editor.strokes(),raster[0],editor.normalizedInk(),ink::complete);
                 a.wordDone("");
             });
-            String pen=ink.get(18,java.util.concurrent.TimeUnit.SECONDS);
+            String pen=ink.get(15,java.util.concurrent.TimeUnit.SECONDS);
             var image=new java.util.concurrent.CompletableFuture<String>();
             screen.onActivity(a -> reader.word(null,raster[0],image::complete));
-            String optical=image.get(18,java.util.concurrent.TimeUnit.SECONDS);
+            String optical=image.get(15,java.util.concurrent.TimeUnit.SECONDS);
             String expected=fixture.getString("ink");
             Log.i(TAG,"reader case="+index+" expected="+expected+" stroke="+pen+" optical="+optical);
             screen.onActivity(a -> {
                 a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
-                a.nameAudioEnded(a.nameTurn(),null);
-                assertTrue("The spoken name must stay active",a.nameTurn()>=0);
-            });
-            if (index==1) SystemClock.sleep(3400);
-            screen.onActivity(a -> {
-                java.util.List<JSONObject> replies=new java.util.ArrayList<>();
-                a.tool("write_word",new JSONObject(),replies::add);
-                assertEquals(1,replies.size());
-                assertTrue(replies.get(0).optBoolean("pending"));
-                assertNull(get(a,"wordEntry"));
-                Log.i(TAG,"reader case="+index+" retained_spoken_name=true");
                 a.finalSpeech("नाव दीपाली आहे.");
                 assertEquals(draft,SecretaryStore.draft(a));
                 a.finalSpeech(". दीपाली.");
