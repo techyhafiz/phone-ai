@@ -43,22 +43,7 @@ jobs:
             app/build/reports/tests/testDebugUnitTest
             app/build/reports/lint-results-debug.html
             app/build/reports/device
-  wait-for-retest:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/tests/gemini-live-50' && github.run_attempt == 1
-    name: Wait until 1 January 2027 at 15:25 IST
-    environment: phoneai-live50-delay-20270101
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    steps:
-      - name: Refuse early or stale starts
-        shell: bash
-        run: |
-          set -euo pipefail
-          now=$(date -u +%s)
-          target=$(date -u -d '2027-01-01 09:55:00 UTC' +%s)
-          (( now >= target && now < target + 3600 ))
   gemini-live:
-    needs: wait-for-retest
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/tests/gemini-live-50' && github.run_attempt == 1
     name: Gemini 4 Live cases from ${{ matrix.first }}
     runs-on: ubuntu-latest
@@ -104,8 +89,8 @@ jobs:
           path: app/build/reports/live50
           retention-days: 7
   report:
-    if: always() && needs.wait-for-retest.result == 'success' && github.run_attempt == 1
-    needs: [wait-for-retest, gemini-live]
+    if: always() && needs.gemini-live.result != 'skipped' && github.ref == 'refs/heads/tests/gemini-live-50' && github.run_attempt == 1
+    needs: gemini-live
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
