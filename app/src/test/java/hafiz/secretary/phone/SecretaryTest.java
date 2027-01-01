@@ -83,7 +83,7 @@ public class SecretaryTest {
         var values=new java.util.ArrayList<String>();
         var ink=new VisualRead(false,12000,values::add);
         var venue=new VisualRead(true,13000,values::add);
-        JSONObject answer=obj("request",ink.token(),"text","सुमन");
+        var answer=obj("request",ink.token(),"text","सुमन");
         assertTrue(ink.matches(answer,11700));
         assertFalse(venue.matches(answer,11700));
         assertFalse(ink.matches(answer,12000));
