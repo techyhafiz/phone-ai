@@ -91,9 +91,24 @@ final class NoticeSession {
     private static final Pattern DETAILS=Pattern.compile(
             "[\\p{Nd}₹]|वाज|बजे|सकाळ|संध्याकाळ|दुपार|तारीख|दिनांक|रुपय|रक्कम|फ्लॅट|श्री[. ]|नाव[: ]|बैठक|मीटिंग|"
             +"\\b(time|meeting|flat|date|amount|rupees|venue|name|am|pm)\\b",Pattern.CASE_INSENSITIVE);
-    private String ticket="";
-    private final String sessionId=UUID.randomUUID().toString().substring(0,8);
-    private int ticketNumber;
+    private final ConversationTurn turn=new ConversationTurn();
+    private SecretaryStore.DraftVersion stored;
+    private NoticeDocument document;
+    NoticeDocument document() {
+        if (document==null || document.revision!=revision || !document.text.equals(draft))
+            document=new NoticeDocument(draft,revision);
+        return document;
+    }
+    ConversationTurn.State state() {
+        return new ConversationTurn.State(speechId,revision,
+                listening?ConversationTurn.Phase.LISTENING:
+                processing!=0?ConversationTurn.Phase.READING:
+                waitingCamera?ConversationTurn.Phase.CAMERA:
+                waitingChoice?ConversationTurn.Phase.CHOICE:
+                approved()?ConversationTurn.Phase.SIGNATURE:
+                expectsName()?ConversationTurn.Phase.NAME:
+                reviewAt==speechId?ConversationTurn.Phase.REVIEW:ConversationTurn.Phase.EDIT);
+    }
     private static final Pattern STOP = Pattern.compile("थांब|रुक|बदल|ठहर|रद्द|मत भेज|पाठवू न|cancel|stop|wait|don't|don’t|do not|change|hold on",Pattern.CASE_INSENSITIVE);
     private static final Pattern SEND = Pattern.compile("पाठव|शेअर|शेयर|वॉट्स|व्हॉट्स|वाट्स|व्हाट्स|भेज|सेंड|\\b(resend|send|share|whatsapp|whats\\s*app|what'?s\\s*app)\\b",Pattern.CASE_INSENSITIVE);
     private static final Pattern SEND_COMMAND = Pattern.compile(
@@ -122,9 +137,12 @@ final class NoticeSession {
 
     NoticeSession(Context c) {
         context=c;
-        draft=SecretaryStore.draft(c);
-        reference=SecretaryStore.draftReference(c);
-        checks=NoticeChecks.restore(SecretaryStore.draftChecks(c));
+        synchronized (SecretaryStore.class) {
+            draft=SecretaryStore.draft(c);
+            reference=SecretaryStore.draftReference(c);
+            checks=NoticeChecks.restore(SecretaryStore.draftChecks(c));
+            stored=SecretaryStore.draftVersion(c);
+        }
     }
     private static String stripNoChangesLead(String value) {
         if (value==null) return "";
@@ -188,9 +206,18 @@ final class NoticeSession {
     }
     private void checkpoint() {
         revision++;
-        if (!draft.isEmpty()) storageFailed=!SecretaryStore.draft(context,draft,checks.json().toString());
+        invalidate();
+        if (!draft.isEmpty()) storageFailed=!persist(draft,checks);
     }
-    void invalidate() { ticket=""; }
+    private boolean persist(String value,NoticeChecks pending) {
+        synchronized (SecretaryStore.class) {
+            if (!stored.equals(SecretaryStore.draftVersion(context))
+                    || !SecretaryStore.draft(context,value,pending.json().toString())) return false;
+            stored=SecretaryStore.draftVersion(context);
+            return true;
+        }
+    }
+    void invalidate() { turn.revoke(); }
     void gap() {
         revoke();
         clearDetail();
@@ -457,7 +484,7 @@ final class NoticeSession {
         return obj("latest",words,"final_transcript",new JSONArray(speech),"draft",draft,"reading_lines",numbered(),
                 "detail_target",detailRequest==null?"":detailRequest.field().name(),
                 "detail_source",detailRequest==null?"":detailRequest.source().name(),
-                "draft_revision",revision,
+                "draft_revision",revision,"document",document().context(),"input_phase",state().phase().name(),
                 "awaiting_name",expectsName(),"edit_already_applied",editedForInput(),
                 "selected_detail",choice,"waiting_for_detail",waitingChoice,"needs_readback",needsReview(),
                 "unresolved_correction",correctionPending(),"draft_is_issued",false,
@@ -470,8 +497,7 @@ final class NoticeSession {
     JSONObject read() {
         boolean visualInput=editPermit!=consumedEditPermit
                 && (photoAt==speechId && !photo.isEmpty() || pickedAt==speechId && !choice.isEmpty());
-        if (!listening && (!words.isEmpty() || visualInput) && ticket.isEmpty())
-            ticket=sessionId+"-"+(++ticketNumber);
+        String ticket=turn.issue(state(),!words.isEmpty() || visualInput);
         String instruction;
         if (listening) instruction="Speech is unfinished. Wait for the caller.";
         else if (processing!=0) instruction="Reading is in progress. If asked give progress only. Do not start again.";
@@ -490,8 +516,10 @@ final class NoticeSession {
         return obj("ticket",ticket,"context",snapshot(),"instruction",instruction);
     }
     String check(JSONObject args) {
-        if (listening || ticket.isEmpty() || !ticket.equals(args.optString("ticket")))
+        if (!turn.accepts(args.optString("ticket"),state()))
             return "Read current finalized transcript again before acting.";
+        if (!stored.equals(SecretaryStore.draftVersion(context)))
+            return "The stored draft changed. Reopen it before editing or issuing.";
         if (waitingChoice || waitingCamera || processing!=0) return "Wait for the outstanding choice or photo.";
         return "";
     }
@@ -548,8 +576,9 @@ final class NoticeSession {
                     return "Edit the relevant passage. A complete rewrite requires a direct request.";
                 if (draft.indexOf(old)!=draft.lastIndexOf(old))
                     return "Provide one unique exact old passage including enough surrounding text, or pass all='true' to replace every occurrence.";
-                int start=draft.indexOf(old);
-                next=draft.substring(0,start)+replacement+draft.substring(start+old.length());
+                NoticeDocument current=document();
+                var patch=current.unique(old,replacement);
+                if (patch==null || (next=patch.apply(current))==null) return "Read the current draft again.";
             } else {
                 // Fallback for minor whitespace/newline drift between model memory and draft.
                 String fuzzy=replaceIgnoringWhitespace(draft,old,replacement,replaceAll);
@@ -561,6 +590,8 @@ final class NoticeSession {
             if (next.length()>24000) return "The draft is too long. Use a separate notice.";
             if (next.isEmpty() || next.equals(draft)) return "Empty or unchanged draft.";
             if (next.contains("[?]")) return "Clarify unclear text first.";
+            String protection=document().validateFields(new NoticeDocument(next,revision+1),words,detailField,rewrite);
+            if (!protection.isEmpty()) return protection;
             if (detailEdit!=null && detailEdit.exact() && !draft.replace(detailEdit.old(),detailEdit.replacement()).equals(next))
                 return "Change only the confirmed detail in its original field.";
             if (clockEdit!=null && words.matches("(?is).*(?:फक्त वेळ|सिर्फ समय|only (?:the )?time).*")
@@ -584,7 +615,7 @@ final class NoticeSession {
             }
             updated=checks.applied(draft,next,words,changedField);
         }
-        if (!SecretaryStore.draft(context,next,updated.json().toString())) return "Unable to protect this edit. Keep the previous draft and explain.";
+        if (!persist(next,updated)) return "Unable to protect this edit. Keep the previous draft and explain.";
         if (undo) { previous.removeLast(); priorChecks.removeLast(); }
         else {
             previous.addLast(draft);
@@ -751,14 +782,18 @@ final class NoticeSession {
         if (!clean.isEmpty() && !Pattern.compile("(?<![\\p{L}\\p{N}])"+Pattern.quote(NoticeChecks.normal(clean))
                         +"(?![\\p{L}\\p{N}])").matcher(NoticeChecks.normal(words)).find())
             return "The exact reference value is not clear in the caller's speech. Ask them to repeat it.";
-        if (!SecretaryStore.draftReference(context,clean))
-            return "Could not save reference number.";
+        synchronized (SecretaryStore.class) {
+            if (!stored.equals(SecretaryStore.draftVersion(context)) || !SecretaryStore.draftReference(context,clean))
+                return "Could not save reference number.";
+            stored=SecretaryStore.draftVersion(context);
+        }
         reference=clean;
         revision++;
         revoke();
         return "";
     }
     void saved() {
+        stored=SecretaryStore.draftVersion(context);
         revoke();
         consumedEditPermit=editPermit;
         offlineReviewRevision=reviewedByVoice=-1;

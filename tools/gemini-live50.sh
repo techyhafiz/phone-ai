@@ -39,3 +39,7 @@ adb shell am instrument -w -r -e liveGemini4 true -e readersOnly true -e firstCa
   "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/instrumentation.txt"
 
 grep -F "OK ($count tests)" "$out/instrumentation.txt"
+
+adb push "$RUNNER_TEMP/readers.bin" "$input/readers.bin"
+adb shell am instrument -w -r -e readerCorpus true -e class hafiz.secretary.phone.ReaderCorpusTest  "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/corpus.txt"
+grep -F "OK (1 test)" "$out/corpus.txt"

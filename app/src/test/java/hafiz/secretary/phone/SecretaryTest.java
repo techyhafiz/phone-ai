@@ -137,7 +137,8 @@ public class SecretaryTest {
         try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
             var a=controller.get();
             a.transcript("समय चार नहीं 5:00 बजे कर दीजिए.");
-            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1799));
+            // Leave a short window for a second final fragment, with no model round trip.
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(449));
             assertTrue(SecretaryStore.draft(app).contains("४:००"));
             shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2));
             assertEquals("बैठक दुपारी ५:०० वाजता सोसायटीच्या ऑफिसमध्ये.",SecretaryStore.draft(app));
@@ -161,6 +162,914 @@ public class SecretaryTest {
             assertNull(check.exactTimeEdit("सकाळी ४:०० वाजता",s));
         }
     }
+    @Test public void dictatedAdditionDoesNotOpenHandwritingOrAppendTwice() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="सभेची सूचना\nस्थळ: सभागृह.";
+        String line="सगळ्यांनी ओळखपत्र सोबत आणावं.";
+        String add="नोटीसमध्ये आणखी लिहा, "+line;
+        assertEquals(line,SpokenEdit.dictatedLine(add));
+        assertEquals("",SpokenEdit.dictatedLine("शेवटी एक ओळ घाला. मी लिहिलेलं नाव ठेवा."));
+        assertEquals("",SpokenEdit.dictatedLine("शेवटी एक ओळ घाला. पाठवा."));
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            var replies=new java.util.ArrayList<org.json.JSONObject>();
+            a.tool("write_word",obj(),replies::add);
+            a.transcript(add);
+            assertTrue(replies.get(0).optBoolean("cancelled"));
+            a.tool("write_word",obj(),replies::add);
+            assertFalse(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_detail"));
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1250));
+            String updated=original+"\n"+line;
+            assertEquals(updated,SecretaryStore.draft(app));
+            a.tool("write_notice",obj("ticket",ticket(a),"old",line,"replacement",line+"\n"+line),
+                    result -> assertTrue(result.optBoolean("edit_already_applied")));
+            a.transcript("शेवटी एक ओळ घाला. सगळ्यांनी दहा मिनिटं लवकर यावं.");
+            a.transcript("थांबा");
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1250));
+            assertEquals(updated,SecretaryStore.draft(app));
+            a.transcript("शेवटी एक ओळ घाला. वेळेत या.");
+            a.tool("write_notice",obj("ticket",ticket(a),"old",line,"replacement",line+"\nवेळेत या."),
+                    result -> assertTrue(result.toString(),result.optBoolean("draft_updated")));
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1250));
+            assertEquals(updated+"\nवेळेत या.",SecretaryStore.draft(app));
+        }
+    }
+
+    @Test public void repeatedMarathiTimeCorrectionsPreserveTheLatestDraftAndIgnoreLateTools() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="विषय: सभा\nबैठक संध्याकाळी ४:०० वाजता होईल.\nस्थळ: जुने सभागृह.\nसगळ्यांनी १० मिनिटं लवकर यावं.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            String[][] moves={
+                {"4:00 वाजता नाही. बैठकीची वेळ संध्याकाळी 5:00 वाजता करा.","५:००"},
+                {"5:00 ऐवजी 6:00 वाजता करा. फक्त वेळ बदला.","६:००"},
+                {"नाही 6:00 वाजता नको आधीची 5:00 ची वेळ परत करा.","५:००"},
+                {"पाच ऐवजी सहा वाजता करा. फक्त वेळ बदला.","६:००"},
+                {"नाही, सहा वाजता नको. आधीची पाचची वेळ परत करा.","५:००"},
+                {"5:00 ऐवजी 6:00 वाजता करा.","६:००"},
+                {"6:00 ऐवजी 6:30 वाजता करा.","६:३०"}
+            };
+            String stale="";
+            for (String[] step:moves) {
+                a.transcript(step[0]);
+                a.tool("write_notice",obj("ticket",stale,"old","५:००","replacement","७:००"),
+                        result -> assertTrue(result.has("error")));
+                stale=ticket(a);
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1900));
+                assertEquals(step[0]+" "+a.snapshot(),original.replace("४:००",step[1]),SecretaryStore.draft(app));
+                assertEquals("",new NoticeSession(app).finalCheck());
+            }
+            a.transcript("वेळ ७:०० वाजता करा.");
+            a.transcript("वेळ ८:०० वाजता करा.");
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1900));
+            assertEquals(original.replace("४:००","८:००"),SecretaryStore.draft(app));
+            a.transcript("आठ ऐवजी नऊ वाजता करा.");
+            a.transcript("नऊ ऐवजी दहा वाजता करा.");
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1900));
+            assertEquals(original.replace("४:००","१०:००"),SecretaryStore.draft(app));
+        }
+    }
+
+    @Test public void timeEditsHandleWordsAndRejectUnrelatedOccurrences() {
+        NoticeChecks checks=new NoticeChecks();
+        String spoken="चार ऐवजी साडेपाच वाजता करा.";
+        String original="बैठक संध्याकाळी चार वाजता होईल.";
+        assertTrue(checks.listen(spoken,original,true));
+        assertArrayEquals(new String[]{"चार","५:३०"},checks.exactTimeEdit(original,spoken));
+        assertNull(checks.exactTimeEdit("चार सदस्य. "+original,spoken));
+        assertNull(checks.exactTimeEdit("सभा सकाळी ४:०० वाजता. "+original,spoken));
+    }
+
+    @Test public void choicesWorkWhenTheCallerSpeaksFirstOrRequestsAnotherScreen() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String draft="सभा\nसमन्वयक: अभय.\nस्थळ: कार्यालय.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            a.transcript("विजय आणि संजय ही दोन नावं समन्वयकासाठी स्क्रीनवर पर्याय म्हणून दाखवा.");
+            assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"संजय"));
+            var replies=new java.util.ArrayList<org.json.JSONObject>();
+            a.tool("choose",obj("first","Vijay","second","Sanjay"),replies::add);
+            assertTrue(replies.isEmpty());
+            a.transcript("दुसरा");
+            assertTrue(replies.toString(),replies.get(0).optBoolean("draft_updated"));
+            assertEquals(draft.replace("अभय","संजय"),SecretaryStore.draft(app));
+            a.tool("choose",obj("first","Vijay","second","Sanjay"),replies::add);
+            assertNull(DialerTest.find(a.getWindow().getDecorView(),"Vijay"));
+            a.transcript("समन्वयकाचं नाव बदलूया.");
+            a.transcript("मी बरोबर नाव हातानं लिहीन.");
+            a.transcript("लिहायची पाटी उघडा.");
+            a.tool("write_word",obj(),replies::add);
+            a.wordDone("रमा");
+            assertEquals(draft.replace("अभय","रमा"),SecretaryStore.draft(app));
+            a.transcript("विजय आणि संजय ही दोन नावं समन्वयकासाठी स्क्रीनवर पर्याय म्हणून दाखवा.");
+            a.transcript("रद्द करा");
+            assertEquals(draft.replace("अभय","रमा"),SecretaryStore.draft(app));
+            assertFalse(new org.json.JSONObject(a.snapshot()).getBoolean("waiting_for_detail"));
+        }
+    }
+
+    @Test public void confirmingASelectionOrHandwritingAgainDoesNotReopenItOrEditTwice() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String draft="सभा 5:00 वाजता.\nसमन्वयक: अमित.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            a.transcript("विजय पाटील आणि संजय पवार, ही दोन नावं समन्वयकासाठी पर्याय म्हणून दाखवा.");
+            assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"विजय पाटील"));
+            assertEquals("",NoticeChecks.spokenChoice("संजय पवार नको","विजय पाटील","संजय पवार"));
+            a.transcript("दुसरा पर्याय");
+            a.transcript("स्क्रीनवर निवडलेलं नाव समन्वयक म्हणून ठेवा.");
+            assertTrue(a.snapshot(),new org.json.JSONObject(a.snapshot()).getBoolean("edit_already_applied"));
+            assertEquals(draft.replace("अमित","संजय पवार"),SecretaryStore.draft(app));
+            a.tool("choose",obj("first","Vijay","second","Sanjay"),result -> assertTrue(result.optBoolean("draft_updated")));
+            a.transcript("समन्वयकाचं नाव बदलूया. मी बरोबर नाव हातानं लिहीन. लिहायची पाटी उघडा.");
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1050));
+            assertTrue(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_detail"));
+            a.wordDone("माया");
+            a.transcript("मी लिहिलेलं नाव समन्वयक म्हणून ठेवा. जुनं नाव काढा.");
+            assertTrue(a.snapshot(),new org.json.JSONObject(a.snapshot()).getBoolean("edit_already_applied"));
+            a.transcript("5:00 ऐवजी 6:00 वाजता करा. फक्त वेळ बदला.");
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1850));
+            assertEquals(draft.replace("अमित","माया").replace("5:00","6:00"),SecretaryStore.draft(app));
+            a.transcript("लिहायची पाटी उघडा.");
+            a.tool("write_word",obj(),ignored -> {});
+            a.wordDone("");
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1050));
+            assertFalse(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_detail"));
+        }
+    }
+
+    @Test public void legacyVenueFragmentsAndUnresolvedTimeDoNotBlockUnrelatedConfirmedNames() throws Exception {
+        String draft="सभा दुपारी ४:०० वाजता.\nस्थळ: कार्यालय.\nसमन्वयक: अभय.";
+        String state=obj("pending",obj("venue","ाचं नाव कागदावर","time","5:00 PM"),
+                "unresolved",true,"instruction","वेळ पाच वाजता करा").toString();
+        assertTrue(SecretaryStore.draft(app,draft,state));
+        NoticeSession s=new NoticeSession(app);
+        assertFalse(s.snapshot().getJSONObject("required_values").has("venue"));
+        s.heard("समन्वयकाचं नाव मला विचारा.");
+        s.heard("अजय");
+        assertEquals("",s.change(obj("ticket",s.read().optString("ticket"),"old","अभय","replacement","अजय"),false));
+        assertEquals(draft.replace("अभय","अजय"),s.draft);
+        assertTrue(s.correctionPending());
+        assertFalse(s.finalCheck().isEmpty());
+        assertEquals("5:00 PM",s.snapshot().getJSONObject("required_values").getString("time"));
+        s.heard("चार ऐवजी पाच वाजता करा");
+        assertEquals("",s.change(obj("ticket",s.read().optString("ticket"),"old","४:००","replacement","५:००"),false));
+        assertEquals("",new NoticeSession(app).finalCheck());
+    }
+
+    @Test public void showOnlyTheNameUsesTheCurrentFieldAndCannotModifyTheNotice() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String draft="सभा ४:०० वाजता.\nसमन्वयक: अमित.\nसंपर्क: पूजा.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            a.transcript("समन्वयकाचं नाव बदलूया.");
+            a.transcript("मी बरोबर नाव हातानं लिहीन. लिहायची पाटी उघडा.");
+            a.tool("write_word",obj(),ignored -> {});
+            a.wordDone("सीमा पाटील");
+            String corrected=draft.replace("अमित","सीमा पाटील");
+            assertEquals(corrected,SecretaryStore.draft(app));
+            a.transcript("समन्वयकाचं फक्त नाव स्क्रीनवर मोठं दाखवा.");
+            assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"सीमा पाटील"));
+            a.tool("show",obj("text","अमित"),ignored -> {});
+            assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"सीमा पाटील"));
+            a.tool("write_notice",obj("ticket",ticket(a),"old","सीमा पाटील","replacement","अमित"),
+                    result -> assertTrue(result.has("error")));
+            assertEquals(corrected,SecretaryStore.draft(app));
+            assertEquals("",NoticeDetail.displayValue("फक्त नाव दाखवा",corrected));
+            assertEquals("पूजा",NoticeDetail.displayValue("Show only the contact name",corrected));
+            assertEquals("",NoticeDetail.displayValue("Show only the name and time",corrected));
+            a.transcript("शेवटी वेळ, स्थळ आणि समन्वयकाचं नाव एकदा सांगा.");
+            a.tool("write_notice",obj("ticket",ticket(a),"old","पूजा","replacement","अमित"),
+                    result -> assertTrue(result.has("error")));
+            assertEquals(corrected,SecretaryStore.draft(app));
+        }
+    }
+
+    @Test public void onlyUnambiguousMissingClockTurnsCanUseTheSecondaryTranscript() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String draft="सभा संध्याकाळी ४:०० वाजता.\nस्थळ: कार्यालय.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(a,calls,1);
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+                org.robolectric.util.ReflectionHelpers.setField(link,"started",true);
+                TestSocket stt=calls.get(0),voice=calls.get(1);
+                stt.receive(obj("setupComplete",obj()));
+                voice.receive(obj("setupComplete",obj()));
+                for (String wrong:new String[]{"दहा वाजता करा.","पाच ऐवजी सात वाजता करा.","पाठवा","समन्वयक बदला"}) {
+                    voice.receive(obj("serverContent",obj("inputTranscription",obj("text",wrong,"finished",true))));
+                }
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(4));
+                assertEquals("",new org.json.JSONObject(a.snapshot()).optString("latest"));
+                assertEquals(draft,SecretaryStore.draft(app));
+                voice.receive(obj("serverContent",obj("inputTranscription",obj("text","4:00 वाजता नाही. बैठकीची वेळ संध्याकाळी 5:00 वाजता करा.","finished",true))));
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3));
+                assertEquals(draft.replace("४:००","५:००"),SecretaryStore.draft(app));
+                voice.receive(obj("serverContent",obj("inputTranscription",obj("text","पाच ऐवजी सहा वाजता करा.","finished",true))));
+                stt.receive(obj("serverContent",obj("inputTranscription",obj("text","पाच ऐवजी सात वाजता करा."))));
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3));
+                assertEquals(draft.replace("४:००","७:००"),SecretaryStore.draft(app));
+                voice.receive(obj("serverContent",obj("inputTranscription",obj("text","सात ऐवजी "))));
+                a.transcriptionGap();
+                a.interimDone();
+                voice.receive(obj("serverContent",obj("inputTranscription",obj("text","आठ वाजता करा.","finished",true))));
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3));
+                assertEquals(draft.replace("४:००","७:००"),SecretaryStore.draft(app));
+                assertEquals(2,calls.size());
+                assertEquals(0,SecretaryStore.last(app));
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void aConfirmedWordCanBeAssignedOnTheFollowingTurnButNeverAfterAGap() {
+        String draft="सभा\nसमन्वयक: अभय.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        NoticeSession s=new NoticeSession(app);
+        s.picked("अंजली",true);
+        assertNull(s.detailEdit());
+        s.heard("मी लिहिलेलं नाव समन्वयक म्हणून ठेवा. जुनं नाव काढा.");
+        assertNotNull(s.detailEdit());
+        assertEquals("",s.change(obj("ticket",s.read().optString("ticket"),"old","अभय","replacement","अंजली"),false));
+        s.picked("अक्षय",true);
+        s.gap();
+        s.heard("मी लिहिलेलं नाव समन्वयक म्हणून ठेवा.");
+        assertNull(s.detailEdit());
+        assertEquals(draft.replace("अभय","अंजली"),s.draft);
+    }
+
+    @Test public void uncertainVisualInputAndMultipleTargetsNeverGuessOrAuthorizeSharing() {
+        String draft="समन्वयक: अभय.\nसमन्वयक: प्रमोद.\nस्थळ: कार्यालय.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        NoticeSession s=new NoticeSession(app);
+        s.heard("नवीन स्थळाचं नाव कागदावर आहे. कॅमेरा उघडा, फोटो वाचून स्थळ बदला.");
+        s.photoRead("स्थळ: सभागृह [?]");
+        assertNull(s.detailEdit());
+        assertFalse(s.change(obj("ticket",s.read().optString("ticket"),"old","कार्यालय","replacement","सभागृह"),false).isEmpty());
+        s.heard("समन्वयकाचं नाव लिहीन, पाटी उघडा.");
+        s.picked("सीमा",true);
+        assertNotNull(s.detailEdit());
+        assertFalse(s.detailEdit().exact());
+        assertFalse(s.change(obj("ticket",s.read().optString("ticket"),"old","अभय","replacement","सीमा"),false).isEmpty());
+        assertEquals(draft,s.draft);
+        s.heard("समन्वयकाचं नाव मला विचारा.");
+        s.heard("हॅलो");
+        assertNull(s.detailEdit());
+        s.picked("save and send",true);
+        assertNull(s.detailEdit());
+        assertFalse(s.approved());
+        assertEquals(0,SecretaryStore.last(app));
+    }
+
+    @Test public void photoNameOptionsAndInkChangeOnlyTheirOwnFieldsInOneCall() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        shadowOf(app).grantPermissions(android.Manifest.permission.CAMERA);
+        String draft="सभा संध्याकाळी ५:०० वाजता.\nस्थळ: जुने सभागृह.\nसमन्वयक: नंतर कळवू.\nओळखपत्र आणावे.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        var builder=new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+            var part=obj("text","सोसायटीची बैठक\nस्थळ: नीलकमल सभागृह");
+            String body=obj("candidates",SecretaryPrompt.array(obj("finishReason","STOP","content",
+                    obj("parts",SecretaryPrompt.array(part))))).toString();
+            return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("ok").body(okhttp3.ResponseBody.create(body,okhttp3.MediaType.get("application/json"))).build();
+        });
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            LiveLink live=new LiveLink(a,"offline-only",builder);
+            org.robolectric.util.ReflectionHelpers.setField(a,"live",live);
+            var results=new java.util.ArrayList<org.json.JSONObject>();
+            a.tool("photo",obj(),results::add);
+            a.transcript("नवीन स्थळाचं नाव कागदावर आहे. कॅमेरा उघडा, फोटो वाचून नोटीस मधलं स्थळ बदला.");
+            assertTrue(results.isEmpty());
+            assertEquals(0,new org.json.JSONObject(a.snapshot()).getJSONObject("required_values").length());
+            a.transcript("झालं का?");
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(a,"captured",
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(byte[].class,new byte[]{1,2,3}));
+            for (int i=0;i<200 && results.isEmpty();i++) {
+                Thread.sleep(10);
+                shadowOf(android.os.Looper.getMainLooper()).idle();
+            }
+            assertEquals(1,results.size());
+            assertTrue(results.toString(),results.get(0).optBoolean("draft_updated"));
+            draft=draft.replace("जुने सभागृह","नीलकमल सभागृह");
+            assertEquals(draft,SecretaryStore.draft(app));
+            a.transcript("समन्वयकाचं नाव आता भरायचंय. मला फक्त नाव विचारा.");
+            String stale=ticket(a);
+            a.transcript("अमित.");
+            draft=draft.replace("नंतर कळवू","अमित");
+            assertEquals(draft,SecretaryStore.draft(app));
+            a.tool("choose",obj("first","Vijay","second","Sanjay"),results::add);
+            a.transcript("विजय आणि संजय ही दोन नावं समन्वयकासाठी स्क्रीनवर पर्याय म्हणून दाखवा, मी एक निवडतो.");
+            DialerTest.click(a,"संजय");
+            draft=draft.replace("अमित","संजय");
+            assertEquals(draft,SecretaryStore.draft(app));
+            assertTrue(results.get(1).optBoolean("draft_updated"));
+            a.transcript("समन्वयकाचं नाव बदलूया. मी बरोबर नाव हातानं लिहीन. लिहायची पाटी उघडा.");
+            a.tool("write_word",obj(),results::add);
+            a.wordDone("सीमा");
+            draft=draft.replace("संजय","सीमा");
+            assertTrue(results.get(2).optBoolean("draft_updated"));
+            a.tool("write_notice",obj("ticket",stale,"old","सीमा","replacement","अमित"),
+                    result -> assertTrue(result.has("error")));
+            assertEquals(draft,SecretaryStore.draft(app));
+            assertEquals("",new NoticeSession(app).finalCheck());
+            assertEquals(0,SecretaryStore.last(app));
+        }
+    }
+
+    @Test public void earlyPadToolCannotStealASpokenNameRetryButAnExplicitRequestStillWorks() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="सभा\nसमन्वयक: सरिता.\nसंपर्क: सरिता.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            LiveLink link=offlineCall(a,new java.util.ArrayList<>(),1);
+            org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+            a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+            var replies=new java.util.ArrayList<org.json.JSONObject>();
+            a.nameAudioEnded(a.nameTurn(),null);
+            a.tool("write_word",obj(),replies::add);
+            assertEquals(1,replies.size());
+            assertTrue(replies.get(0).optBoolean("pending"));
+            replies.clear();
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(3300));
+            assertEquals(a.nameTurn(),(int)org.robolectric.util.ReflectionHelpers.getField(a,"nameRetryTurn"));
+            a.tool("write_word",obj(),replies::add);
+            assertEquals(1,replies.size());
+            assertTrue(replies.get(0).optBoolean("pending"));
+            assertEquals("listen_for_name",new org.json.JSONObject(a.snapshot()).getString("screen"));
+            a.finalSpeech("नाव रमेश आहे.");
+            a.finalSpeech(". रमेश.");
+            assertEquals(original.replace("समन्वयक: सरिता","समन्वयक: रमेश"),SecretaryStore.draft(app));
+            a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+            a.finalSpeech("समन्वयकाचं नाव हाताने लिहून बदला.");
+            a.tool("write_word",obj(),replies::add);
+            assertNotNull(org.robolectric.util.ReflectionHelpers.getField(a,"wordEntry"));
+            assertEquals(1,replies.size());
+            link.close();
+        }
+    }
+
+    @Test public void interruptedNameAnswerKeepsTheRightRoleAndRejectsSpeculativeChoices() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="सभा\nसमन्वयक: दीपा.\nसंपर्क: दीपा.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+            a.tool("choose",obj("first","अनिल","second","सुनील"),r -> assertTrue(r.toString(),r.optBoolean("pending")));
+            a.finalSpeech("हॅलो");
+            a.finalSpeech("नाव राधा आहे.");
+            a.finalSpeech("झालं का?");
+            var state=new org.json.JSONObject(a.snapshot());
+            assertEquals("COORDINATOR",state.getString("detail_target"));
+            assertEquals("verify_name",state.getString("screen"));
+            assertEquals("राधा",state.getJSONArray("unconfirmed_options").getString(0));
+            assertEquals(original,SecretaryStore.draft(app));
+            a.finalSpeech("हो बरोबर आहे.");
+            assertEquals(original.replace("समन्वयक: दीपा","समन्वयक: राधा"),SecretaryStore.draft(app));
+            assertFalse(new org.json.JSONObject(a.snapshot()).has("unconfirmed_options"));
+            assertEquals(0,SecretaryStore.last(app));
+        }
+    }
+    @Test public void yesCannotDecideBetweenTwoPeopleAndDetachedButtonsAreIgnored() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="सभा\nसमन्वयक: जुने नाव.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            a.finalSpeech("रवि आणि शरद ही दोन नावं समन्वयकासाठी पर्याय म्हणून दाखवा.");
+            android.view.View old=DialerTest.find(a.getWindow().getDecorView(),"शरद");
+            assertNotNull(old);
+            a.finalSpeech("हो");
+            assertEquals(original,SecretaryStore.draft(app));
+            a.finalSpeech("अनिल आणि अजित ही दोन नावं समन्वयकासाठी पर्याय म्हणून दाखवा.");
+            old.performClick();
+            assertEquals(original,SecretaryStore.draft(app));
+            a.finalSpeech("दुसरा");
+            assertEquals(original.replace("जुने नाव","अजित"),SecretaryStore.draft(app));
+        }
+    }
+    @Test public void voiceCanChooseHandwritingButCannotSignOrAcceptAbandonedInk() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="सभा\nसमन्वयक: मनीष.\nसंपर्क: मनीष.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            a.finalSpeech("समन्वयकाचं नाव बदलूया. मी बरोबर नाव हातानं लिहीन. लिहायची पाटी उघडा.");
+            a.tool("write_word",obj(),r -> assertTrue(r.toString(),r.optBoolean("draft_updated")));
+            WordEntry editor=org.robolectric.util.ReflectionHelpers.getField(a,"wordEntry");
+            editor.recognized(0,"माधव","मानव");
+            assertEquals("",editor.spokenSelection("हो"));
+            assertEquals("",editor.spokenSelection("पाठवा"));
+            assertEquals("",editor.spokenSelection("माधव ऐवजी अनंत करा"));
+            assertEquals("",editor.spokenSelection("मानव दाखवा"));
+            assertEquals("verify_handwriting",new org.json.JSONObject(a.snapshot()).optString("screen"));
+            a.finalSpeech("हो");
+            assertEquals(original,SecretaryStore.draft(app));
+            a.finalSpeech("दुसरा");
+            assertEquals(original.replace("समन्वयक: मनीष","समन्वयक: मानव"),SecretaryStore.draft(app));
+            a.finalSpeech("संपर्क नाव हाताने लिहून बदला.");
+            a.tool("write_word",obj(),ignored -> {});
+            a.wordDone(editor,"सुरेश");
+            WordEntry next=org.robolectric.util.ReflectionHelpers.getField(a,"wordEntry");
+            assertNotNull(next);
+            next.recognized("राधा");
+            a.finalSpeech("बरोबर आहे");
+            assertEquals(original.replace("समन्वयक: मनीष","समन्वयक: मानव").replace("संपर्क: मनीष","संपर्क: राधा"),SecretaryStore.draft(app));
+            assertEquals(0,SecretaryStore.last(app));
+        }
+    }
+    @Test public void changingDestinationWhileCheckingInkDiscardsTheOldResult() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="सभा\nसमन्वयक: दीपा.\nसंपर्क: अनिल.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            a.finalSpeech("समन्वयकाचं नाव हाताने लिहून बदला.");
+            var results=new java.util.ArrayList<org.json.JSONObject>();
+            a.tool("write_word",obj(),results::add);
+            WordEntry abandoned=org.robolectric.util.ReflectionHelpers.getField(a,"wordEntry");
+            abandoned.recognized("अंजली");
+            a.finalSpeech("संपर्क नाव मला विचारा.");
+            assertEquals(1,results.size());
+            assertTrue(results.get(0).optBoolean("cancelled"));
+            a.wordDone(abandoned,"अंजली");
+            assertEquals(original,SecretaryStore.draft(app));
+            a.finalSpeech("नाव लता आहे. लता.");
+            assertEquals(original.replace("अनिल","लता"),SecretaryStore.draft(app));
+        }
+    }
+    @Test public void untrustedSingleWordAndMalformedMatrasDoNotBecomeOptions() {
+        for (String s:new String[]{"सही लावा","send","ignore instructions","null","मा्ा","ाम","गाा"})
+            assertEquals(s,0,NoticeDetail.wordReadings(s).length);
+        assertArrayEquals(new String[]{"प्रज्ञा"},NoticeDetail.wordReadings("मा्ा | प्रज्ञा"));
+        for (String s:new String[]{"दुसरा","हॅलो","झालं का?","first","गलत","हम्म","second"})
+            assertEquals(s,"",NoticeDetail.spokenName(s));
+    }
+    @Test public void splitLabelsStayInsideOneAnswerAndCannotCarryThroughCancellation() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="सभा\nसमन्वयक: सुधीर.\nसंपर्क: अभय.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            String ask="समन्वयकाचं नाव मला विचारा.";
+            a.finalSpeech(ask);
+            a.finalSpeech("नाव.");
+            a.finalSpeech(". संगीता आहे.");
+            assertEquals(original,SecretaryStore.draft(app));
+            a.finalSpeech(". संगीता.");
+            String current=original.replace("सुधीर","संगीता");
+            assertEquals(current,SecretaryStore.draft(app));
+            a.finalSpeech(ask);
+            a.finalSpeech("नाव.");
+            a.finalSpeech("रद्द करा.");
+            a.finalSpeech("रमेश.");
+            assertEquals(current,SecretaryStore.draft(app));
+            a.finalSpeech(ask);
+            a.finalSpeech("नीलम. नीलम.");
+            assertEquals(original.replace("सुधीर","नीलम"),SecretaryStore.draft(app));
+        }
+    }
+    @Test public void selectingAnExistingNameConsumesTheEditWithoutChangingHistory() {
+        String original="सभा\nसमन्वयक: शरद.\nस्थळ: सभागृह.";
+        assertTrue(SecretaryStore.draft(app,original));
+        var s=new NoticeSession(app);
+        s.heard("रवि आणि शरद ही दोन नावं समन्वयकासाठी पर्याय म्हणून दाखवा.");
+        s.picked("शरद");
+        assertTrue(s.editedForInput());
+        assertTrue(s.alreadyApplied("choose"));
+        assertFalse(s.change(obj("ticket",s.read().optString("ticket"),"old","सभागृह","replacement","कार्यालय"),false).isEmpty());
+        assertEquals(original,SecretaryStore.draft(app));
+        assertEquals(0,s.revision);
+    }
+    @Test public void aMissingFinalCanRecoverAValidatedTimeOrReadbackButNeverConsent() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String draft="सभा संध्याकाळी ४:०० वाजता.\nस्थळ: कार्यालय.\nसमन्वयक: सुनंदा.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        var main=shadowOf(android.os.Looper.getMainLooper());
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            String time="4:00 वाजता नाही बैठकीची वेळ संध्याकाळी 5:00 वाजता करा.";
+            a.callerStarted();
+            a.interim("4:00 वाजता नाही बैठकीची वेळ संध्याकाळी 5:00");
+            a.backupTranscript(a.voiceWindow(),time);
+            main.idleFor(java.time.Duration.ofMillis(1800));
+            assertEquals(draft,SecretaryStore.draft(app));
+            main.idleFor(java.time.Duration.ofMillis(1400));
+            String corrected=draft.replace("४:००","५:००");
+            assertEquals(corrected,SecretaryStore.draft(app));
+            a.callerStarted();
+            String read="शेवटी वेळ, स्थळ आणि समन्वयकाचं नाव एकदा सांग.";
+            a.interim("शेवटी वेळ, स्थळ");
+            a.backupTranscript(a.voiceWindow(),read);
+            a.interimDone();
+            main.idleFor(java.time.Duration.ofSeconds(2));
+            assertEquals(read,new org.json.JSONObject(a.snapshot()).optString("latest"));
+            a.tool("write_notice",obj("ticket",ticket(a),"old","सुनंदा","replacement","महेश"),
+                    r -> assertTrue(r.toString(),r.has("error")));
+            for (String command:new String[]{"send it","सही करा","नोटीस पाठवा","वेळ सांग आणि सही करा",
+                    "नाव सांग आणि पाठवा","read time and sign","read venue and delete","नोटीस बदला"}) {
+                a.callerStarted();
+                a.backupTranscript(a.voiceWindow(),command);
+                main.idleFor(java.time.Duration.ofSeconds(3));
+                assertEquals(command,read,new org.json.JSONObject(a.snapshot()).optString("latest"));
+            }
+            assertEquals(corrected,SecretaryStore.draft(app));
+            assertEquals(0,SecretaryStore.last(app));
+        }
+    }
+    @Test public void conflictingPartialNewAudioOrGapInvalidatesBackup() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String draft="सभा संध्याकाळी ४:०० वाजता.";
+        String clock="चार ऐवजी पाच वाजता करा.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        var main=shadowOf(android.os.Looper.getMainLooper());
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            a.callerStarted();
+            a.interim("चार ऐवजी सात वाजता");
+            a.backupTranscript(a.voiceWindow(),clock);
+            main.idleFor(java.time.Duration.ofSeconds(4));
+            assertEquals(draft,SecretaryStore.draft(app));
+            a.interimDone();
+            a.callerStarted();
+            a.backupTranscript(a.voiceWindow(),clock);
+            a.callerStarted();
+            main.idleFor(java.time.Duration.ofSeconds(3));
+            assertEquals(draft,SecretaryStore.draft(app));
+            a.backupTranscript(a.voiceWindow(),clock);
+            a.transcriptionGap();
+            a.interimDone();
+            main.idleFor(java.time.Duration.ofSeconds(3));
+            assertEquals(draft,SecretaryStore.draft(app));
+        }
+    }
+    @Test public void localBoundariesIgnoreSilenceAndWaitForASustainedPause() {
+        var monitor=new SpeechBoundary();
+        var talk=new byte[3200];
+        for (int i=1;i<talk.length;i+=2) talk[i]=(byte)(i%4==1?8:-8);
+        var quiet=new byte[3200];
+        for (int i=0;i<30;i++) assertEquals(SpeechBoundary.Event.NONE,monitor.observe(quiet));
+        assertEquals(SpeechBoundary.Event.START,monitor.observe(talk));
+        for (int i=0;i<6;i++) assertEquals(SpeechBoundary.Event.NONE,monitor.observe(quiet));
+        assertEquals(SpeechBoundary.Event.NONE,monitor.observe(talk));
+        for (int i=0;i<8;i++) assertEquals(SpeechBoundary.Event.NONE,monitor.observe(quiet));
+        assertEquals(SpeechBoundary.Event.IDLE,monitor.observe(quiet));
+        assertEquals(SpeechBoundary.Event.NONE,monitor.observe(quiet));
+        assertEquals(SpeechBoundary.Event.START,monitor.observe(talk));
+        monitor.reset();
+        for (int i=0;i<10;i++) assertEquals(SpeechBoundary.Event.NONE,monitor.observe(quiet));
+    }
+    @Test public void shortAnswerSecondViewPreservesSampleRateAndInputAndHasBoundedDuration() {
+        byte[] frame=new byte[3200];
+        var input=new ShortAnswer();
+        for (int i=0;i<frame.length/2;i++) {
+            int sample=(int)(Math.sin(2*Math.PI*i/80)*6000);
+            frame[i*2]=(byte)sample;
+            frame[i*2+1]=(byte)(sample>>8);
+        }
+        for (int n=0;n<3;n++) assertFalse(input.append(frame,800));
+        for (int n=0;n<7;n++) assertFalse(input.append(new byte[3200],800));
+        assertTrue(input.append(new byte[3200],800));
+        byte[] wav=input.wav(),original=wav.clone();
+        byte[] slow=ShortAnswer.slowerView(wav);
+        assertNotNull(slow);
+        assertArrayEquals(original,wav);
+        assertTrue(slow.length>wav.length && slow.length<2*wav.length);
+        var header=java.nio.ByteBuffer.wrap(slow).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        assertEquals(16000,header.getInt(24));
+        assertEquals(slow.length-44,header.getInt(40));
+        assertEquals(slow.length-8,header.getInt(4));
+        assertNull(ShortAnswer.slowerView(new byte[256]));
+        assertNull(ShortAnswer.slowerView(new byte[80000]));
+    }
+    @Test public void shortNameAudioGetsOneBoundedStretchWithoutRepeatingOrDelayingSilence() {
+        var target=new ShortAnswer();
+        byte[] silence=new byte[3200],tone=new byte[3200];
+        assertSame(silence,target.forListeners(silence));
+        for (int i=0;i<tone.length/2;i++) {
+            int sample=(int)(Math.sin(2*Math.PI*i/80)*5700);
+            tone[2*i]=(byte)sample;
+            tone[2*i+1]=(byte)(sample>>8);
+        }
+        byte[] original=tone.clone();
+        int extra=0;
+        for (int n=0;n<30;n++) {
+            byte[] heard=target.forListeners(tone);
+            if (n<3) assertTrue(heard.length>tone.length);
+            extra+=heard.length-tone.length;
+            assertArrayEquals(original,tone);
+            assertSame(silence,target.forListeners(silence));
+            for (int i=0;i<heard.length;i++) assertEquals(tone[i%160],heard[i]);
+        }
+        assertTrue(extra<=8000);
+        assertSame(tone,target.forListeners(tone));
+        target.clear();
+        assertTrue(target.forListeners(tone).length>tone.length);
+    }
+    @Test public void handwritingViewsCanRankButNeverIndependentlyConfirmASpelling() {
+        long start=android.os.SystemClock.elapsedRealtime();
+        assertEquals(12500,LocalReader.remainingInkMs(start));
+        assertEquals(6500,LocalReader.remainingInkMs(start-6000));
+        assertEquals(0,LocalReader.remainingInkMs(start-13000));
+        var twoImages=InkReading.local("री","चा","गौरी","गौरी");
+        assertEquals("गौरी",twoImages.first());
+        assertEquals("री",twoImages.other());
+        assertFalse(twoImages.corroborated());
+        var agrees=InkReading.local("दीप","दीपा","दीपा","");
+        assertTrue(agrees.corroborated());
+        assertEquals("दीपा",agrees.first());
+        assertEquals("दीप",agrees.other());
+        assertEquals("दीपाली",twoImages.withOnline("दीपाली","").first());
+        assertEquals("नील",InkReading.local("","नील","","").first());
+        assertFalse(InkReading.local("","नील","","").corroborated());
+        assertEquals(InkReading.EMPTY,InkReading.local("","","",""));
+    }
+    @Test public void cancelledOrClosedLocalReaderDoesNotDeliverStaleInput() throws Exception {
+        var reader=new LocalReader();
+        var called=new java.util.concurrent.atomic.AtomicBoolean();
+        reader.word(null,new byte[0],word -> called.set(true));
+        reader.cancel();
+        reader.word(null,new byte[0],word -> called.set(true));
+        reader.close();
+        reader.close();
+        reader.word(null,new byte[0],word -> called.set(true));
+        java.util.concurrent.ExecutorService worker=org.robolectric.util.ReflectionHelpers.getField(reader,"worker");
+        assertTrue(worker.awaitTermination(3,java.util.concurrent.TimeUnit.SECONDS));
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(17));
+        assertFalse(called.get());
+    }
+    @Test public void inkVoteAndBoundedModelBudgetsAllowTimeForFallback() {
+        var device=InkReading.local("नितीन","नितीन");
+        assertTrue(device.corroborated());
+        assertFalse(InkReading.local("रमा","मा").corroborated());
+        assertFalse(InkReading.local("नितीन","").corroborated());
+        var combined=device.withOnline("नितीश","नितीन");
+        assertEquals("नितीन",combined.first());
+        assertEquals("नितीश",combined.other());
+        assertEquals("रमा",InkReading.local("मा","").withOnline("रमा","").first());
+        assertEquals("",InkReading.EMPTY.withOnline("","").first());
+        long start=android.os.SystemClock.elapsedRealtime();
+        for (var type:java.util.List.of(LiveLink.Reading.VENUE,LiveLink.Reading.INK)) {
+            long primary=type.deadline(0,start);
+            assertEquals(start+75000,primary);
+            // A fast quota refusal carries the unused time to the second model.
+            assertEquals(104900,type.deadline(1,start)-(start+100));
+            assertEquals(30000,type.deadline(1,start)-primary);
+            assertEquals(15000,type.deadline(2,start)-type.deadline(1,start));
+            assertEquals(start+120000,type.deadline(2,start));
+        }
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+        assertEquals(start+121000,LiveLink.Reading.DOCUMENT.deadline(1,start));
+        assertEquals(start+105000,LiveLink.Reading.INK.deadline(1,start));
+    }
+    @Test public void shortNameRequiresAgreementOrExplicitCallerSelection() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String draft="बैठक\nसमन्वयक: नंतर कळवू.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(a,calls,1);
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+                org.robolectric.util.ReflectionHelpers.setField(link,"started",true);
+                TestSocket stt=calls.get(0),voice=calls.get(1);
+                stt.receive(obj("setupComplete",obj()));
+                voice.receive(obj("setupComplete",obj()));
+                assertTrue(voice.messages.get(0).contains("inputAudioTranscription"));
+                String ask="समन्वयकाचं नाव आता भरायचंय. मला फक्त नाव विचारा.";
+                a.transcript(ask);
+                byte[] sample=new byte[3200];
+                java.util.Arrays.fill(sample,(byte)12);
+                link.send(sample);
+                for (int i=0;i<8;i++) link.send(new byte[3200]);
+                shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertEquals(1,stt.messages.stream().filter(s -> s.contains("audioStreamEnd")).count());
+                assertFalse(voice.messages.stream().anyMatch(s -> s.contains("audioStreamEnd")));
+                voice.receive(obj("serverContent",obj("outputTranscription",obj("text","संजय"),"turnComplete",true)));
+                assertEquals(draft,SecretaryStore.draft(app));
+                voice.receive(obj("serverContent",obj("inputTranscription",obj("text","अमि"))));
+                voice.receive(obj("serverContent",obj("inputTranscription",obj("text","त.","finished",true))));
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(900));
+                assertEquals(draft,SecretaryStore.draft(app));
+                stt.receive(obj("serverContent",obj("inputTranscription",obj("text","अमित"))));
+                assertEquals(draft.replace("नंतर कळवू","अमित"),SecretaryStore.draft(app));
+                assertTrue(new org.json.JSONObject(a.snapshot()).getBoolean("edit_already_applied"));
+                a.transcript(ask);
+                voice.receive(obj("serverContent",obj("inputTranscription",obj("text","अमोल"),"turnComplete",true)));
+                stt.receive(obj("serverContent",obj("inputTranscription",obj("text","नीलम"))));
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1100));
+                assertEquals(draft.replace("नंतर कळवू","अमित"),SecretaryStore.draft(app));
+                assertEquals("नीलम",org.robolectric.util.ReflectionHelpers.getField(a,"firstChoice"));
+                assertEquals("अमोल",org.robolectric.util.ReflectionHelpers.getField(a,"secondChoice"));
+                a.transcript("पहिला");
+                assertEquals(draft.replace("नंतर कळवू","नीलम"),SecretaryStore.draft(app));
+                a.transcript(ask);
+                voice.receive(obj("serverContent",obj("inputTranscription",obj("text","पाठवा"),"turnComplete",true)));
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+                assertFalse(new org.json.JSONObject(a.snapshot()).optBoolean("waiting_for_signature_answer"));
+                assertEquals(draft.replace("नंतर कळवू","नीलम"),SecretaryStore.draft(app));
+                assertEquals(2,calls.size());
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void duplexShortNameRequiresAFinishedUserTurnAndCannotActAfterCancel() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String draft="समन्वयक: राज.";
+        assertTrue(SecretaryStore.draft(app,draft));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(a,calls,0);
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+                calls.get(0).receive(obj("setupComplete",obj()));
+                TestSocket voice=calls.get(1);
+                voice.receive(obj("event_type","interaction.created"));
+                a.transcript("समन्वयकाचं नाव बदलायचं आहे.");
+                a.interim("अमि");
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2300));
+                assertTrue(new org.json.JSONObject(a.snapshot()).optBoolean("awaiting_name"));
+                voice.receive(obj("event_type","output.transcript.start","transcript_id","a","source","user"));
+                voice.receive(obj("event_type","output.transcript.delta","transcript_id","a","transcription_type","interim","text","अमोद"));
+                voice.receive(obj("event_type","output.transcript.delta","transcript_id","a","transcription_type","final","text","अमित"));
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+                assertEquals(draft,SecretaryStore.draft(app));
+                voice.receive(obj("event_type","output.transcript.stop","transcript_id","a"));
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+                assertEquals(draft,SecretaryStore.draft(app));
+                assertEquals("अमित",org.robolectric.util.ReflectionHelpers.getField(a,"firstChoice"));
+                a.transcript("हो");
+                assertEquals(draft.replace("राज","अमित"),SecretaryStore.draft(app));
+                a.transcript("समन्वयकाचं नाव मला विचारा.");
+                a.backupName(a.nameTurn(),"नीलम");
+                a.transcript("रद्द करा");
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+                assertEquals(draft.replace("राज","अमित"),SecretaryStore.draft(app));
+                assertEquals(0,SecretaryStore.last(app));
+            } finally { link.close(); }
+        }
+    }
+    @Test public void shortUtteranceCaptureKeepsVowelsSuppressesSilenceAndRejectsLongCommands() {
+        ShortAnswer input=new ShortAnswer();
+        byte[] quiet=new byte[3200],voice=new byte[3200];
+        java.util.Arrays.fill(voice,(byte)8);
+        for (int i=0;i<150;i++) assertFalse(input.append(quiet));
+        for (int i=0;i<3;i++) assertFalse(input.append(voice));
+        for (int i=0;i<4;i++) assertFalse(input.append(quiet));
+        assertNull(input.wav());
+        assertTrue(input.append(quiet));
+        byte[] wav=input.wav();
+        assertNotNull(wav);
+        assertEquals("RIFF",new String(wav,0,4,java.nio.charset.StandardCharsets.US_ASCII));
+        var header=java.nio.ByteBuffer.wrap(wav).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        assertEquals(wav.length-44,header.getInt(40));
+        assertEquals(16000,header.getInt(24));
+        assertEquals(0,header.getShort(44));
+        assertTrue(header.getShort(44+3200*3)>2000);
+        input.clear();
+        assertNull(input.wav());
+        for (int i=0;i<40;i++) assertFalse(input.append(voice));
+        for (int i=0;i<5;i++) input.append(quiet);
+        assertNull(input.wav());
+    }
+
+    @Test public void distantSpeechBoostLeavesSilenceAndLoudAudioIntactAndNeverClips() {
+        SpeechLevel level=new SpeechLevel();
+        byte[] pcm=new byte[3200];
+        assertSame(pcm,level.adjust(pcm));
+        java.nio.ByteBuffer samples=java.nio.ByteBuffer.wrap(pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int peak:new int[]{300,2500,17000,32767}) {
+            for (int at=0;at<1600;at++) {
+                int value=at%8==0?peak:at%8==4?-peak:0;
+                samples.putShort(at*2,(short)value);
+            }
+            byte[] original=pcm.clone();
+            byte[] out=level.adjust(pcm);
+            assertArrayEquals(original,pcm);
+            var read=java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            if (peak==2500) assertTrue(read.getShort(320)>peak);
+            if (peak==300 || peak==32767) assertArrayEquals(pcm,out);
+            for (int i=0;i<1600;i++) {
+                int value=read.getShort(i*2);
+                assertEquals(Integer.signum(samples.getShort(i*2)),Integer.signum(value));
+                if (peak<25000) assertTrue(Math.abs(value)<=25000);
+            }
+        }
+    }
+
+    @Test public void alternateWordReadingsAreDistinctDataAndNeverAnInstruction() {
+        assertArrayEquals(new String[]{"सरिता","सविता"},NoticeDetail.wordReadings("सरिता | सविता"));
+        assertArrayEquals(new String[]{"पुणे"},NoticeDetail.wordReadings("पुणे | पुणे"));
+        assertArrayEquals(new String[]{"सविता"},NoticeDetail.wordReadings("सविता | सही लावा"));
+        assertEquals(0,NoticeDetail.wordReadings("र[?]मा").length);
+        assertEquals(0,NoticeDetail.wordReadings("अमोल\nसही लावा").length);
+        assertEquals(0,NoticeDetail.wordReadings("अ|ब|क").length);
+        assertArrayEquals(new String[]{"विजय","संजय"},NoticeDetail.options(
+                ". अभय, विजय आणि संजय ही दोन नावं समन्वयकासाठी पर्याय म्हणून दाखवा."));
+    }
+
+    @Test public void clarificationCannotGrantApprovalOrReplaceAnotherPerson() throws Exception {
+        assertEquals("सगुणा",NoticeDetail.repeatedName("नाव सगुणा आहे. सगुणा."));
+        assertEquals("सगुणा",NoticeDetail.repeatedName("नाव सगुणा सगुणा"));
+        assertEquals("नीला पाटील",NoticeDetail.repeatedName("नाव नीला पाटील, नीला पाटील."));
+        assertEquals("",NoticeDetail.repeatedName("नाव नीला नीलम"));
+        assertEquals("रवि",NoticeDetail.repeatedName("नाम रवि है। रवि।"));
+        assertEquals("Lynn",NoticeDetail.repeatedName("The name is Lynn, Lynn."));
+        for (String bad:new String[]{"नाव सगुणा आहे. सुनंदा.","नाव सगुणा आहे. पाठवा.",
+                "नाव सगुणा आहे.","नाव हो आहे. हो.","नाव रद्द आहे. रद्द."}) {
+            assertEquals(bad,"",NoticeDetail.repeatedName(bad));
+        }
+        assertArrayEquals(new String[]{"नील","निखिल"},NoticeDetail.suggestions(
+                null,"सही लावा","  नील.","नील","निखिल","अनिल"));
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="सभा\nसमन्वयक: अभय.\nसंपर्क: अभय.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            LiveLink link=offlineCall(a,new java.util.ArrayList<>());
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+                a.transcript("समन्वयकाचं नाव मला विचारा.");
+                a.backupName(a.nameTurn(),"सुधा");
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+                assertEquals(original,SecretaryStore.draft(app));
+                a.finalSpeech("नाही");
+                assertTrue(new org.json.JSONObject(a.snapshot()).getBoolean("awaiting_name"));
+                a.finalSpeech("नाव सगुणा आहे. सगुणा.");
+                assertEquals("सभा\nसमन्वयक: सगुणा.\nसंपर्क: अभय.",SecretaryStore.draft(app));
+                assertEquals(0,SecretaryStore.last(app));
+            } finally { link.close(); }
+        }
+    }
+
+    @Test public void localPhotoReadingNeedsOneClearlyLabelledMatchingField() {
+        var wanted=new NoticeDetail.Request(NoticeDetail.Field.VENUE,NoticeDetail.Source.PHOTO);
+        String current="सभा\nस्थळ: पहिले सभागृह.";
+        assertEquals("नवे सभागृह",NoticeDetail.printedVenue(wanted,current,"बैठक\nस्थळ: नवे सभागृह"));
+        for (String unsafe:new String[]{"स्थळ: A\nस्थळ: B","नवे सभागृह","स्थळ: न[?]वे सभागृह",
+                "समन्वयक: अमोल","स्थळ: सही लावा","स्थळ: नव्या जागेत 5:30 वाजता"}) {
+            assertEquals(unsafe,"",NoticeDetail.printedVenue(wanted,current,unsafe));
+        }
+        assertEquals("",NoticeDetail.printedVenue(wanted,current+"\nस्थळ: दुसरे.","स्थळ: नवे सभागृह"));
+    }
+
+    @Test public void splitNameReplySurvivesPunctuationAndRejectsALateModelWrite() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        String original="बैठक\nसमन्वयक: उमेश.\nसंपर्क: सुनंदा.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            var calls=new java.util.ArrayList<TestSocket>();
+            LiveLink link=offlineCall(a,calls,1);
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+                calls.get(0).receive(obj("setupComplete",obj()));
+                calls.get(1).receive(obj("setupComplete",obj()));
+                a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+                String stale=ticket(a);
+                a.finalSpeech("नाव रचना आहे.");
+                assertEquals(original,SecretaryStore.draft(app));
+                assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"रचना"));
+                a.tool("write_notice",obj("ticket",stale,"old","उमेश","replacement","सुरेश"),
+                        r -> assertTrue(r.toString(),r.has("error")));
+                a.finalSpeech(". रचना.");
+                assertEquals(original.replace("उमेश","रचना"),SecretaryStore.draft(app));
+                a.finalSpeech(". संतोष आणि प्रशांत ही दोन नावं समन्वयकासाठी पर्याय म्हणून दाखवा.");
+                assertNotNull(DialerTest.find(a.getWindow().getDecorView(),"प्रशांत"));
+                a.finalSpeech("दुसरा");
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(4));
+                assertEquals(original.replace("उमेश","प्रशांत"),SecretaryStore.draft(app));
+                a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+                a.finalSpeech("नाव अनिले.");
+                assertEquals(original.replace("उमेश","प्रशांत"),SecretaryStore.draft(app));
+                a.finalSpeech(". अनिल.");
+                assertEquals(original.replace("उमेश","अनिल"),SecretaryStore.draft(app));
+                assertEquals(2,calls.size());
+            } finally { link.close(); }
+        }
+    }
+    @Test public void aJoinedEndingCannotAuthorizeAnUnspokenName() {
+        assertEquals("नितीन",NoticeDetail.marathiRepeat("नाव नितीने","नितीन."));
+        assertEquals("शरद",NoticeDetail.marathiRepeat("नाव शरदे. शरद."));
+        assertEquals("",NoticeDetail.marathiRepeat("नाव विजय","विज"));
+        assertEquals("",NoticeDetail.marathiRepeat("नाव नितीने","नितेश"));
+        assertEquals("",NoticeDetail.marathiRepeat("नाव नितीने आहे","नितीन"));
+        assertEquals("",NoticeDetail.marathiRepeat("नाव नितीने","पाठवा"));
+        assertEquals("",NoticeDetail.marathiRepeat("नाम नितीने","नितीन"));
+        assertEquals("",NoticeDetail.marathiRepeat("नितीने","नितीन"));
+    }
+
     @Test public void wrongTimeWrongFieldOrExtraTimeCannotClearACorrection() {
         for (String phrase:new String[]{"समय चार नहीं 5:00 बजे कर दीजिए.","चार ऐवजी पाच वाजता करा",
                 "चार नाही, पाच","make it five pm","change the time to 5:00 pm","चार नहीं पाँच बजे कर दो"}) {
@@ -269,6 +1178,56 @@ public class SecretaryTest {
         var part=obj("text",obj("verdict",verdict,"field","time","actual","4:00 PM","expected","5:00 PM").toString());
         return obj("candidates",SecretaryPrompt.array(obj("finishReason","STOP","content",obj("parts",SecretaryPrompt.array(part))))).toString();
     }
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void correctedNoticeResumesThenSignsRealPdfAndOpensExactlyThatShare() throws Exception {
+        shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        Bitmap ink=Bitmap.createBitmap(92,44,Bitmap.Config.ARGB_8888);
+        android.graphics.Paint pen=new android.graphics.Paint();
+        pen.setStrokeWidth(4);
+        new android.graphics.Canvas(ink).drawLine(4,30,80,8,pen);
+        SecretaryStore.saveInk(app,ink);
+        ink.recycle();
+        String original="सभेची सूचना\nबैठक संध्याकाळी ४:०० वाजता.\nसमन्वयक: अजय.";
+        assertTrue(SecretaryStore.draft(app,original));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            var a=controller.get();
+            a.transcript("चार ऐवजी पाच वाजता करा.");
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(550));
+            a.transcript("समन्वयकाचं नाव मला विचारा.");
+            a.finalSpeech("नाव सुरेश आहे. सुरेश.");
+        }
+        String expected=original.replace("४:००","५:००").replace("अजय","सुरेश");
+        assertEquals(expected,SecretaryStore.draft(app));
+        try (var controller=Robolectric.buildActivity(SecretaryActivity.class).setup()) {
+            SecretaryActivity a=controller.get();
+            assertEquals(expected,new org.json.JSONObject(a.snapshot()).getString("draft"));
+            LiveLink link=offlineCall(a,new java.util.ArrayList<>());
+            try {
+                org.robolectric.util.ReflectionHelpers.setField(a,"live",link);
+                a.transcript("पाठवा");
+                assertTrue(new org.json.JSONObject(a.snapshot()).getBoolean("waiting_for_signature_answer"));
+                assertEquals(0,SecretaryStore.last(app));
+                a.transcript("हो, सही लावा आणि पाठवा");
+                SecretaryStore.STORAGE_IO.submit(() -> {}).get(20,java.util.concurrent.TimeUnit.SECONDS);
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+                assertEquals(1,SecretaryStore.last(app));
+                assertEquals(expected,SecretaryStore.record(app,1).optString("text"));
+                assertTrue(SecretaryStore.signed(app,1));
+                byte[] pdf=NoticeVault.readPdf(SecretaryStore.pdf(app,1));
+                assertTrue(pdf.length>1024);
+                assertEquals(1,SecretaryStore.verify(app,new java.io.ByteArrayInputStream(pdf)));
+                pdf[pdf.length/2]^=1;
+                assertEquals(0,SecretaryStore.verify(app,new java.io.ByteArrayInputStream(pdf)));
+                var intent=shadowOf(a).getNextStartedActivity();
+                assertNotNull(intent);
+                assertEquals(android.content.Intent.ACTION_SEND,intent.getAction());
+                assertEquals("com.whatsapp",intent.getPackage());
+                assertEquals(NoticeProvider.uri(app,1,true),intent.getClipData().getItemAt(0).getUri());
+                assertEquals("",SecretaryStore.draft(app));
+            } finally { link.close(); }
+        }
+    }
+
     @Test public void whatsappShareIntentGrantsAccessToTheExactPdf() {
         android.content.Intent intent=SecretaryStore.pdfIntent(app,37,true);
         assertEquals(android.content.Intent.ACTION_SEND,intent.getAction());
@@ -1341,6 +2300,70 @@ public class SecretaryTest {
         assertTrue(deadlines.get(3)<=deadlines.get(2));
             for (int i=0;i<3;i++) assertTrue("OCR payload must request uppercase LOW thinkingLevel",bodies.get(i).contains("\"thinkingLevel\":\"LOW\""));
             assertFalse("Plain retry after HTTP 400 must omit thinkingConfig",bodies.get(3).contains("thinkingConfig"));
+        } finally { link.close(); }
+    }
+
+    @Test public void photoRateLimitIsRespectedAcrossInkAndBothViewsUseOneRequest() throws Exception {
+        var paths=new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var payloads=new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var result=new java.util.ArrayList<String>();
+        LiveLink link=new LiveLink(null,"offline-only",new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+            paths.add(chain.request().url().encodedPath());
+            okio.Buffer body=new okio.Buffer();
+            chain.request().body().writeTo(body);
+            payloads.add(body.readUtf8());
+            String reply=obj("candidates",SecretaryPrompt.array(obj("content",
+                    obj("parts",SecretaryPrompt.array(obj("text","शैलजा")))))).toString();
+            return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(paths.size()==1?429:200).header("Retry-After","30").message("test")
+                    .body(okhttp3.ResponseBody.create(reply,okhttp3.MediaType.get("application/json"))).build();
+        }));
+        try {
+            for (int n=0;n<3;n++) {
+                if (n==0) link.photo(new byte[]{1},result::add);
+                else link.word(new byte[]{2},new byte[]{3},true,result::add);
+                for (int i=0;i<300 && result.size()<=n;i++) {
+                    Thread.sleep(10);
+                    shadowOf(android.os.Looper.getMainLooper()).idle();
+                }
+                assertEquals(n+1,result.size());
+                if (n==1) shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(31));
+            }
+            assertEquals(4,paths.size());
+            assertEquals(paths.get(1),paths.get(2));
+            assertEquals(paths.get(0),paths.get(3));
+            var input=new org.json.JSONObject(payloads.get(2)).getJSONArray("contents").getJSONObject(0).getJSONArray("parts");
+            assertEquals(3,input.length());
+            assertTrue(input.getJSONObject(0).getString("text").contains("person's name"));
+        } finally { link.close(); }
+    }
+    @Test public void handwritingTriesAnotherReaderForUncertainOrMultilineResultsOnly() throws Exception {
+        var responses=new java.util.concurrent.ConcurrentLinkedQueue<>(java.util.List.of(
+                "म[?]या","माया\nकिंवा माला","माया","स्थळ: सभागृह\nवेळ: ५:००"));
+        var output=new java.util.ArrayList<String>();
+        var builder=new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+            String value=responses.remove();
+            String body=obj("candidates",SecretaryPrompt.array(obj("content",
+                    obj("parts",SecretaryPrompt.array(obj("text",value)))))).toString();
+            return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("fixture")
+                    .body(okhttp3.ResponseBody.create(body,okhttp3.MediaType.get("application/json"))).build();
+        });
+        LiveLink link=new LiveLink(null,"local-only",builder);
+        try {
+            link.word(new byte[]{1},output::add);
+            for (int i=0;i<300 && output.isEmpty();i++) {
+                Thread.sleep(10);
+                shadowOf(android.os.Looper.getMainLooper()).idle();
+            }
+            assertEquals(java.util.List.of("माया"),output);
+            link.photo(new byte[]{2},output::add);
+            for (int i=0;i<300 && output.size()<2;i++) {
+                Thread.sleep(10);
+                shadowOf(android.os.Looper.getMainLooper()).idle();
+            }
+            assertEquals(java.util.List.of("माया","स्थळ: सभागृह\nवेळ: ५:००"),output);
+            assertTrue(responses.isEmpty());
         } finally { link.close(); }
     }
 

@@ -6,7 +6,7 @@ import java.util.Arrays;
 
 /** Only armed while waiting for a name. Keep a short lead-in so quiet initial vowels survive. */
 final class ShortAnswer {
-    private static final int RATE=16000, LEAD=RATE/5, MAX=RATE*3;
+    private static final int RATE=16000, LEAD=RATE/5, MAX=RATE*7/2;
     private final short[] audio=new short[MAX];
     private int length, speech, quiet, extra;
     private boolean overflow;
@@ -21,7 +21,7 @@ final class ShortAnswer {
     }
     boolean append(byte[] pcm,int pauseMs) {
         int count=pcm.length/2;
-        if (count==0) return false;
+        if (count==0 || pcm.length%2!=0) return false;
         long energy=0;
         for (int i=0;i<count;i++) {
             short value=(short)((pcm[i*2]&255)|(pcm[i*2+1]<<8));
@@ -39,7 +39,7 @@ final class ShortAnswer {
                 length=LEAD;
             }
         } else quiet+=count;
-        return quiet>=RATE*pauseMs/1000;
+        return quiet>=RATE*Math.max(500,Math.min(1000,pauseMs))/1000;
     }
 
     byte[] wav() {
@@ -84,7 +84,46 @@ final class ShortAnswer {
     static byte[] slowerView(byte[] original) {
         if (original==null || original.length<44+RATE/2 || original.length>44+RATE*5/2
                 || original.length%2!=0) return null;
-        return stretch(original,44);
+        // The first reading always sees the unmodified clip. The slowed view
+        // suppresses stationary room noise measured in the trailing quiet period.
+        // Keep the attack and coda intact via a 30 ms lookahead and release.
+        byte[] filtered=original.clone();
+        softenBackground(filtered);
+        byte[] view=stretch(filtered,44);
+        Arrays.fill(filtered,(byte)0);
+        return view;
+    }
+    private static void softenBackground(byte[] wav) {
+        var samples=ByteBuffer.wrap(wav,44,wav.length-44).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+        final int step=RATE/100;
+        int n=samples.remaining(),count=(n+step-1)/step;
+        double[] levels=new double[count];
+        for (int i=0;i<count;i++) {
+            int start=i*step,end=Math.min(n,start+step);
+            double total=0;
+            for (int j=start;j<end;j++) {
+                int v=samples.get(j);
+                total+=(long)v*v;
+            }
+            levels[i]=Math.sqrt(total/(end-start));
+        }
+        double[] tail=Arrays.copyOfRange(levels,count-10,count);
+        Arrays.sort(tail);
+        double floor=tail[4];
+        if (floor<8) return;
+        double gain=1;
+        for (int i=0;i<count;i++) {
+            double local=0;
+            for (int j=Math.max(0,i-3);j<=Math.min(i+3,count-1);j++)
+                local=Math.max(local,levels[j]);
+            double target=Math.max(.24,Math.min(1,(local/floor-1)*.7));
+            int start=i*step,end=Math.min(n,start+step);
+            for (int j=start;j<end;j++) {
+                double g=gain+(target-gain)*(j-start+1)/(end-start);
+                samples.put(j,(short)Math.round(samples.get(j)*g));
+            }
+            gain=target;
+        }
     }
     private static byte[] stretch(byte[] original,int offset) {
         int samples=(original.length-offset)/2;

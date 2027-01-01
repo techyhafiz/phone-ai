@@ -828,6 +828,11 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     private final Runnable recoverFinal=() -> recoverCallerTurn(false);
     void callerStarted() {
         audioTurn++;
+        if (checkingName!=null) {
+            readingClip=false;
+            primaryName=secondaryName="";
+            clipNames=new String[0];
+        }
         lastPartial="";
         forgetCaller();
     }
@@ -909,9 +914,12 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         live.cue("The short name was unclear. Ask for 'the name is' followed by the name twice, in the caller's language. "
                 +"In Marathi: ‘नाव असं म्हणून मग नाव दोनदा सांगा.’ Do not supply a sample name. Offer writing if needed.");
     }
+    private int evidenceTurn=-1;
     private Object nameWindow() {
         Object current=voiceWindow();
-        if (checkingName!=current) {
+        if (checkingName!=current || evidenceTurn!=audioTurn) {
+            if (current!=null) NameVocabulary.prepare(this);
+            evidenceTurn=audioTurn;
             checkingName=current;
             primaryName=secondaryName="";
             clipNames=new String[0];
@@ -922,15 +930,16 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     void nameAudioEnded(int turn,byte[] clip) {
         Object window=nameWindow();
         if (window==null || turn<0 || turn!=nameTurn()) return;
+        int captured=audioTurn;
         handler.postDelayed(() -> {
-            if (window!=voiceWindow() || turn!=nameTurn() || live==null) return;
+            if (captured!=audioTurn || window!=voiceWindow() || turn!=nameTurn() || live==null) return;
             if (clip==null) {
                 if (!session.listening) finishName(window);
                 return;
             }
             readingClip=true;
             live.checkName(clip,suggestions -> {
-                if (window!=voiceWindow() || checkingName!=window) return;
+                if (captured!=audioTurn || window!=voiceWindow() || checkingName!=window) return;
                 readingClip=false;
                 clipNames=suggestions;
                 finishName(window);
@@ -976,7 +985,10 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 if (nameChoices) {
                     session.heardSelection(words);
                     picked(confirmed);
-                } else transcript(confirmed);
+                } else {
+                    transcript(confirmed);
+                    if (session.editedForInput()) NameVocabulary.remember(this,confirmed);
+                }
                 return;
             }
             // Transcribe can split "नाव ... आहे. ..." into two final segments. Keep the
@@ -1040,23 +1052,22 @@ public final class SecretaryActivity extends Page implements SensorEventListener
             finishName(window);
             return;
         }
+        int captured=audioTurn;
         handler.postDelayed(() -> {
-            if (window==voiceWindow() && !readingClip && !session.listening) finishName(window);
+            if (captured==audioTurn && window==voiceWindow() && !readingClip && !session.listening) finishName(window);
         },950);
     }
     private void finishName(Object window) {
-        if (window==null || window!=voiceWindow() || nameTurn()<0) return;
+        if (window==null || window!=voiceWindow() || evidenceTurn!=audioTurn || nameTurn()<0) return;
         if (session.listening) return;
-        String candidate=clipNames.length>0 ? NoticeDetail.spokenName(clipNames[0]) : "";
-        String alternate=clipNames.length>1 ? NoticeDetail.spokenName(clipNames[1]) : "";
-        String[] names=NoticeDetail.suggestions(primaryName,secondaryName,candidate,alternate);
-        if (names.length==0) { retryShortName(nameTurn()); return; }
-        if (!primaryName.isEmpty() && (primaryName.equalsIgnoreCase(secondaryName)
-                || names.length==1 && primaryName.equalsIgnoreCase(candidate))) {
+        var decision=NameResolver.resolve(primaryName,secondaryName,clipNames,NameVocabulary.loaded(this));
+        if (!decision.accepted().isEmpty()) {
             Log.i("SecretaryFlow","name_agreed");
-            transcript(primaryName);
+            transcript(decision.accepted());
             return;
         }
+        String[] names=decision.choices();
+        if (names.length==0) { retryShortName(nameTurn()); return; }
         if (!session.beginNameChoice()) return;
         if (live!=null) live.expectName(-1);
         pendingChoice=localOptions;
@@ -2047,6 +2058,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         openWord(pendingChoice);
     }
     private void openWord(Consumer<JSONObject> done) {
+        NameVocabulary.prepare(this);
         visualGeneration++;
         directWord=done==null;
         pendingChoice=directWord ? ignored -> {} : done;
@@ -2111,6 +2123,11 @@ public final class SecretaryActivity extends Page implements SensorEventListener
                 session.processing=0;
                 InkReading local=device==null?InkReading.EMPTY:device;
                 InkReading reading=clear?local.withOnline(online,alternate):local;
+                if (session.personInput() && !reading.first().isEmpty() && reading.other().isEmpty()) {
+                    String hint=NameResolver.hint(reading.first(),NameVocabulary.loaded(SecretaryActivity.this));
+                    if (!hint.isEmpty() && !hint.equalsIgnoreCase(reading.first()))
+                        reading=new InkReading(reading.first(),hint,reading.corroborated());
+                }
                 Log.i("SecretaryFlow","ink_first source="+(clear?"online":reading.first().isEmpty()?"none":"device")
                         +" corroborated="+reading.corroborated());
                 editor.recognized(scanId,reading.first(),reading.other());
@@ -2146,6 +2163,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
     private void picked(String option) {
         Consumer<JSONObject> result=pendingChoice;
         if (result==null) return;
+        boolean person=session.personInput();
         nameChoices=false;
         pendingChoice=null;
         firstChoice=secondChoice="";
@@ -2160,6 +2178,7 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         session.picked(option,written);
         actions.removeAllViews();
         if (!option.isEmpty() && (session.editedForInput() || applyDetail())) {
+            if (person) NameVocabulary.remember(this,option);
             if (promptCaller) acknowledgeDetail();
             result.accept(obj("selected_detail",option,"draft_updated",true,"current_draft",session.draft,
                     "instruction","This selection is already applied. Say the confirmed detail once, then wait."));

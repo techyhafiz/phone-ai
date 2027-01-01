@@ -46,6 +46,7 @@ final class ManageView extends LinearLayout {
                 return true;
             });
             popup.getMenu().add("More settings").setOnMenuItemClickListener(i -> { numbering(); return true; });
+            popup.getMenu().add("Name suggestions").setOnMenuItemClickListener(i -> { nameSuggestions(); return true; });
             popup.getMenu().add("Check for updates").setOnMenuItemClickListener(i -> { a.checkForUpdates(); return true; });
             if (SecretaryStore.ink(a).isFile() || SecretaryStore.legacyInk(a).isFile())
                 popup.getMenu().add(Menu.NONE,DELETE_SIGNATURE,Menu.NONE,"Delete signature")
@@ -87,6 +88,19 @@ final class ManageView extends LinearLayout {
         panel.addView(entries);
     }
 
+    private void nameSuggestions() {
+        boolean on=NameVocabulary.enabled(a);
+        new AlertDialog.Builder(a)
+                .setTitle(on?"Turn off name suggestions?":"Remember confirmed names?")
+                .setMessage(on
+                        ?"Turning this off deletes the saved suggestions. Names in drafts and saved notices stay unchanged."
+                        :"Keep up to 96 spellings you confirm, encrypted on this phone. When a name sounds similar, Secretary can offer a spelling on screen. Displayed options may be part of your Gemini call. No audio is saved.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton(on?"Turn off and delete":"Turn on",(dialog,which) -> {
+                    NameVocabulary.setEnabled(a,!on);
+                    a.toast(on?"Saved suggestions removed":"Name suggestions enabled");
+                }).show();
+    }
     void refresh() {
         signature.setVisibility(SecretaryStore.ink(a).isFile() || SecretaryStore.legacyInk(a).isFile() ? GONE : VISIBLE);
         if (historyLoad!=null) historyLoad.cancel(true);

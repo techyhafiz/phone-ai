@@ -1,8 +1,6 @@
 package hafiz.secretary.phone;
 
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Matrix;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -15,6 +13,9 @@ import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -88,7 +89,19 @@ final class LocalReader {
     }
 
     void photo(byte[] jpeg,NoticeDetail.Request field,String draft,Consumer<String> result) {
-        run(id -> readImage(jpeg,field,draft,false,6000),"",result,9000);
+        run(id -> {
+            Bitmap source=InkSheet.decode(jpeg,1536);
+            if (source==null) return "";
+            VenueSheet views;
+            try { views=new VenueSheet(source); }
+            finally { source.recycle(); }
+            com.google.android.gms.tasks.Task<Text> reading=null;
+            try {
+                if (closed || generation!=id) return "";
+                reading=textReader().process(InputImage.fromBitmap(views.image,0));
+                return views.read(Tasks.await(reading,9800,TimeUnit.MILLISECONDS),field,draft);
+            } finally { releaseAfterReading(views.image,reading); }
+        },"",result,11000);
     }
 
     static boolean usesStrokes(Ink ink) { return ink!=null && !ink.getStrokes().isEmpty(); }
@@ -102,7 +115,7 @@ final class LocalReader {
     void readInk(Ink ink,byte[] jpeg,byte[] normalized,Consumer<InkReading> result) {
         var current=model;
         run(id -> {
-            String digital="";
+            List<String> digital=new ArrayList<>();
             // Stroke order and the visible image are independent evidence. Even a
             // long sequence can corroborate the image, but cannot override it alone.
             if (current!=null && usesStrokes(ink)) {
@@ -111,7 +124,10 @@ final class LocalReader {
                         var options=DigitalInkRecognizerOptions.builder(current).build();
                         try (DigitalInkRecognizer reader=DigitalInkRecognition.getClient(options)) {
                             var candidates=Tasks.await(reader.recognize(ink),2,TimeUnit.SECONDS).getCandidates();
-                            if (!candidates.isEmpty()) digital=NoticeDetail.inkWord(candidates.get(0).getText());
+                            for (int index=0;index<Math.min(4,candidates.size());index++) {
+                                String option=NoticeDetail.inkWord(candidates.get(index).getText());
+                                if (!option.isEmpty() && !digital.contains(option)) digital.add(option);
+                            }
                         }
                     }
                 } catch (Exception | LinkageError unavailable) {
@@ -121,29 +137,46 @@ final class LocalReader {
             if (closed || id!=generation) return InkReading.EMPTY;
             long start=android.os.SystemClock.elapsedRealtime();
             byte[] preferred=normalized==null?jpeg:normalized;
-            String visual="",original="",smaller="";
+            List<String> optical=new ArrayList<>();
             try {
-                visual=readImage(preferred,null,"",false,9500);
-                // A large glyph, a fine pen or fragmented strokes can lose a
-                // vowel mark at one scale. The additional views are local only.
-                if (visual.isEmpty() || !visual.equalsIgnoreCase(digital)) {
-                    // Use the remaining budget for useful views instead of
-                    // assigning a fixed 1.5 s to each cold recognition pass.
-                    int remaining=remainingInkMs(start);
-                    if (!closed && id==generation && remaining>=1000)
-                        smaller=readImage(preferred,null,"",true,remaining);
-                    remaining=remainingInkMs(start);
-                    if (!closed && id==generation && remaining>=1000 && normalized!=null
-                            && (smaller.isEmpty() || !smaller.equalsIgnoreCase(visual)))
-                        original=readImage(jpeg,null,"",false,remaining);
+                optical.addAll(sheet(Collections.singletonList(jpeg),normalized,9500).get(0));
+                int remaining=remainingInkMs(start);
+                if (!closed && id==generation && remaining>=1000 && optical.size()<2) {
+                    String single=readImage(preferred,remaining);
+                    if (!single.isEmpty()) optical.add(single);
                 }
             } catch (Exception | LinkageError unavailable) {
                 Log.i("SecretaryFlow","ink_optical_unavailable type="+unavailable.getClass().getSimpleName());
             }
             Log.i("SecretaryFlow","ink_optical ms="+(android.os.SystemClock.elapsedRealtime()-start)
-                    +" primary="+!visual.isEmpty()+" original="+!original.isEmpty()+" scaled="+!smaller.isEmpty());
-            return InkReading.local(visual,digital,original,smaller);
+                    +" views="+optical.size()+" pen_candidates="+digital.size());
+            return InkReading.rank(optical,digital);
         },InkReading.EMPTY,result,16000);
+    }
+
+    /** Optical-only batch for evaluating independent word images. No vocabulary or labels. */
+    void readBatch(List<byte[]> encodedWords,Consumer<List<String>> done) {
+        if (encodedWords.isEmpty() || encodedWords.size()>20) throw new IllegalArgumentException("Expected 1–20 words");
+        List<byte[]> batch=new ArrayList<>(encodedWords);
+        run(id -> {
+            List<String> answers=new ArrayList<>();
+            for (var candidates:sheet(batch,null,28000))
+                answers.add(InkReading.rank(candidates,Collections.emptyList()).first());
+            return answers;
+        },Collections.nCopies(batch.size(),""),done,30000);
+    }
+    private TextRecognizer textReader() {
+        if (textReader==null) textReader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
+        return textReader;
+    }
+    private List<List<String>> sheet(List<byte[]> words,byte[] normalized,int timeoutMs) throws Exception {
+        InkSheet sheet=new InkSheet(words.size());
+        com.google.android.gms.tasks.Task<Text> request=null;
+        try {
+            for (int i=0;i<words.size();i++) sheet.put(i,words.get(i),normalized);
+            request=textReader().process(InputImage.fromBitmap(sheet.image,0));
+            return sheet.collect(Tasks.await(request,timeoutMs,TimeUnit.MILLISECONDS));
+        } finally { releaseAfterReading(sheet.image,request); }
     }
 
     static int remainingInkMs(long start) {
@@ -151,48 +184,14 @@ final class LocalReader {
         return (int)Math.max(0,12500-Math.max(0,elapsed));
     }
 
-    private String readImage(byte[] jpeg,NoticeDetail.Request field,String draft,boolean small,int timeoutMs) throws Exception {
-        BitmapFactory.Options bounds=new BitmapFactory.Options();
-        bounds.inJustDecodeBounds=true;
-        BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
-        if (bounds.outWidth<16 || bounds.outHeight<16) return "";
-        bounds.inJustDecodeBounds=false;
-        bounds.inSampleSize=1;
-        // These are short labelled fields. Keep the full resolution for the document
-        // service but bound the pixels processed twice by the on-device check.
-        int longest=small?256:field==null?1536:1152;
-        while (Math.max(bounds.outWidth,bounds.outHeight)/bounds.inSampleSize>longest) bounds.inSampleSize*=2;
-        if (small && bounds.inSampleSize==1) return "";
-        if (textReader==null) textReader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
-        TextRecognizer reader=textReader;
-        Bitmap image=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
+    private String readImage(byte[] jpeg,int timeoutMs) throws Exception {
+        Bitmap image=InkSheet.decode(jpeg,1536);
         if (image==null) return "";
         com.google.android.gms.tasks.Task<Text> reading=null;
         try {
-            reading=reader.process(InputImage.fromBitmap(image,0));
+            reading=textReader().process(InputImage.fromBitmap(image,0));
             Text original=Tasks.await(reading,timeoutMs,TimeUnit.MILLISECONDS);
-            if (field==null) return NoticeDetail.inkWord(original.getText());
-            // Only use local OCR directly for a single clearly labelled venue. Keep full
-            // documents, ambiguous layouts and names on the document recognition path.
-            String first=NoticeDetail.printedVenue(field,draft,original.getText());
-            if (first.isEmpty()) return "";
-            float angle=0;
-            for (var block:original.getTextBlocks()) for (var line:block.getLines()) {
-                if (!line.getText().contains(first)) continue;
-                angle=line.getAngle();
-            }
-            if (!Float.isFinite(angle) || Math.abs(angle)>20) return "";
-            Matrix matrix=new Matrix();
-            matrix.setRotate(-angle);
-            matrix.postScale(.82f,.82f);
-            Bitmap straight=Bitmap.createBitmap(image,0,0,image.getWidth(),image.getHeight(),matrix,true);
-            com.google.android.gms.tasks.Task<Text> verifying=null;
-            try {
-                verifying=reader.process(InputImage.fromBitmap(straight,0));
-                Text second=Tasks.await(verifying,2,TimeUnit.SECONDS);
-                String checked=NoticeDetail.printedVenue(field,draft,second.getText());
-                return first.equals(checked) ? original.getText() : "";
-            } finally { if (straight!=image) releaseAfterReading(straight,verifying); }
+            return NoticeDetail.inkWord(original.getText());
         } finally { releaseAfterReading(image,reading); }
     }
     private static void releaseAfterReading(Bitmap image,com.google.android.gms.tasks.Task<Text> reading) {

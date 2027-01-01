@@ -59,6 +59,7 @@ final class SecretaryStore {
         byte[] enc = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
         prefs(c).edit().putString("sealed", Base64.encodeToString(enc, Base64.NO_WRAP))
                 .putString("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP)).apply();
+        ReaderAvailability.keyChanged();
     }
 
     static String key(Context c) throws Exception {
@@ -251,6 +252,12 @@ final class SecretaryStore {
         catch (IOException ex) { return ""; }
     }
     static boolean draftLocked(Context c) { return prefs(c).contains("privateDraft") && draft(c).isEmpty(); }
+    record DraftVersion(String sealed,String legacy,String checks,String reference) {}
+    static synchronized DraftVersion draftVersion(Context context) {
+        SharedPreferences p=prefs(context);
+        return new DraftVersion(p.getString("privateDraft",null),p.getString("draft",null),
+                p.getString("draftChecks",null),p.getString("draftReference",null));
+    }
     static synchronized boolean draft(Context c,String text) {
         return draft(c,text,"");
     }
