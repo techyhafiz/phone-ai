@@ -126,11 +126,17 @@ final class LocalReader {
                 visual=readImage(preferred,null,"",false,9500);
                 // A large glyph, a fine pen or fragmented strokes can lose a
                 // vowel mark at one scale. The additional views are local only.
-                if (!closed && id==generation && normalized!=null && (visual.isEmpty() || !visual.equalsIgnoreCase(digital)))
-                    original=readImage(jpeg,null,"",false,1500);
-                if (!closed && id==generation && (visual.isEmpty() || (!visual.equalsIgnoreCase(digital)
-                        && !visual.equalsIgnoreCase(original))))
-                    smaller=readImage(preferred,null,"",true,1500);
+                if (visual.isEmpty() || !visual.equalsIgnoreCase(digital)) {
+                    // Use the remaining budget for useful views instead of
+                    // assigning a fixed 1.5 s to each cold recognition pass.
+                    int remaining=remainingInkMs(start);
+                    if (!closed && id==generation && remaining>=1000)
+                        smaller=readImage(preferred,null,"",true,remaining);
+                    remaining=remainingInkMs(start);
+                    if (!closed && id==generation && remaining>=1000 && normalized!=null
+                            && (smaller.isEmpty() || !smaller.equalsIgnoreCase(visual)))
+                        original=readImage(jpeg,null,"",false,remaining);
+                }
             } catch (Exception | LinkageError unavailable) {
                 Log.i("SecretaryFlow","ink_optical_unavailable type="+unavailable.getClass().getSimpleName());
             }
@@ -138,6 +144,11 @@ final class LocalReader {
                     +" primary="+!visual.isEmpty()+" original="+!original.isEmpty()+" scaled="+!smaller.isEmpty());
             return InkReading.local(visual,digital,original,smaller);
         },InkReading.EMPTY,result,16000);
+    }
+
+    static int remainingInkMs(long start) {
+        long elapsed=android.os.SystemClock.elapsedRealtime()-start;
+        return (int)Math.max(0,12500-Math.max(0,elapsed));
     }
 
     private String readImage(byte[] jpeg,NoticeDetail.Request field,String draft,boolean small,int timeoutMs) throws Exception {
@@ -149,7 +160,7 @@ final class LocalReader {
         bounds.inSampleSize=1;
         // These are short labelled fields. Keep the full resolution for the document
         // service but bound the pixels processed twice by the on-device check.
-        int longest=small?384:field==null?1536:1152;
+        int longest=small?256:field==null?1536:1152;
         while (Math.max(bounds.outWidth,bounds.outHeight)/bounds.inSampleSize>longest) bounds.inSampleSize*=2;
         if (small && bounds.inSampleSize==1) return "";
         if (textReader==null) textReader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
