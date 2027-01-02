@@ -46,3 +46,6 @@ adb shell am instrument -w -r -e class hafiz.secretary.phone.DeviceTest "$packag
 grep -F "OK (7 tests)" "$out/export.txt"
 adb shell am instrument -w -r -e class hafiz.secretary.phone.NoticeConversationTest "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/journeys.txt"
 grep -F "OK (100 tests)" "$out/journeys.txt"
+adb push "$RUNNER_TEMP/readers.bin" "$input/readers.bin"
+adb shell am instrument -w -r -e readerCorpus true -e class hafiz.secretary.phone.ReaderCorpusTest  "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/corpus.txt"
+grep -F "OK (1 test)" "$out/corpus.txt"

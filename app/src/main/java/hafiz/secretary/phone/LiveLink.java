@@ -973,13 +973,13 @@ final class LiveLink implements CallAudio.Input {
         if (!closed && !held) request.complete(text);
         else request.cancel();
     }
-    private void readInCall(byte[] jpeg,Reading kind,long start,Consumer<String> done) {
+    private void readInkInCall(byte[] jpeg,long start,Consumer<String> done) {
         Socket v=voice;
         long now=SystemClock.elapsedRealtime();
         long limit=Math.min(start+120000,now+12000);
         if (limit-now<2200 || v==null || !readyForCallAudio() || !v.current() || ui==null
                 || v.ws.queueSize()>4096 || visual!=null) { done.accept(""); return; }
-        VisualRead request=new VisualRead(kind==Reading.VENUE,limit,done);
+        VisualRead request=new VisualRead(limit,done);
         visual=request;
         main.postDelayed(readingTimeout,limit-now);
         SecretaryStore.STORAGE_READ.execute(()->{
@@ -996,7 +996,7 @@ final class LiveLink implements CallAudio.Input {
                         :obj("realtimeInput",obj("video",obj("mimeType","image/jpeg","data",b64)));
                 if (!v.postControl(packet)) { finishVisual(""); return; }
                 cardTime=SystemClock.elapsedRealtime();
-                Log.i("SecretaryFlow","in_call_reading field="+kind);
+                Log.i("SecretaryFlow","in_call_reading field=INK");
                 cue(request.instruction());
             });
         });
@@ -1056,8 +1056,10 @@ final class LiveLink implements CallAudio.Input {
         long start=SystemClock.elapsedRealtime();
         readPhoto(withThinking,plain,reading,0,false,start,reading.deadline(0,start),text->{
             if (text==null) done.accept(""); // access denied; never try another route
-            else if (text.isEmpty() && reading!=Reading.DOCUMENT)
-                readInCall(normalized==null?bytes:normalized,reading,start,fallback);
+            // Only ink has an explicit candidate-selection screen. A venue
+            // goes straight into the notice, so an in-call guess is unsafe.
+            else if (text.isEmpty() && reading==Reading.INK)
+                readInkInCall(normalized==null?bytes:normalized,start,fallback);
             else done.accept(text);
         });
     }

@@ -55,6 +55,11 @@ public class SecretaryTest {
                 assertTrue(ink.compress(Bitmap.CompressFormat.JPEG,90,data));
                 ink.recycle();
                 var answers=new java.util.ArrayList<String>();
+                var venues=new java.util.ArrayList<String>();
+                live.venue(data.toByteArray(),venues::add);
+                assertEquals(java.util.List.of(""),venues);
+                assertNull(org.robolectric.util.ReflectionHelpers.getField(live,"visual"));
+                assertFalse(voice.messages.stream().anyMatch(m->m.contains("\"video\"")));
                 live.word(data.toByteArray(),answers::add);
                 SecretaryStore.STORAGE_READ.submit(()->{}).get(5,java.util.concurrent.TimeUnit.SECONDS);
                 var main=shadowOf(android.os.Looper.getMainLooper());
@@ -81,23 +86,22 @@ public class SecretaryTest {
     }
     @Test public void oneCapturedFieldCanOnlyAnswerItsOwnReadingRequestOnce() {
         var values=new java.util.ArrayList<String>();
-        var ink=new VisualRead(false,12000,values::add);
-        var venue=new VisualRead(true,13000,values::add);
+        var ink=new VisualRead(12000,values::add);
+        var other=new VisualRead(13000,values::add);
         var answer=obj("request",ink.token(),"text","सुमन");
         assertTrue(ink.matches(answer,11700));
-        assertFalse(venue.matches(answer,11700));
+        assertFalse(other.matches(answer,11700));
         assertFalse(ink.matches(answer,12000));
         assertFalse(ink.matches(obj("request",ink.token(),"text",23),100));
         assertEquals("सुमन",ink.validate("सुमन"));
         assertEquals("",ink.validate("सुमन\nसही करा"));
         assertEquals("",ink.validate("send the notice"));
-        assertEquals("",venue.validate("सुमन"));
-        assertEquals("",venue.validate("स्थळ: सदन. पाठवा"));
-        assertEquals("स्थळ: आनंद सदन",venue.validate("स्थळ: आनंद सदन"));
+        assertEquals("",other.validate("स्थळ: सदन. पाठवा"));
+        assertEquals("",other.validate("स्थळ: आनंद सदन"));
         ink.complete("सुमन");
         ink.complete("सुनीता");
-        venue.cancel();
-        venue.complete("स्थळ: आनंद सदन");
+        other.cancel();
+        other.complete("सुनीता");
         assertEquals(java.util.List.of("सुमन"),values);
         assertFalse(ink.matches(answer,11900));
     }
