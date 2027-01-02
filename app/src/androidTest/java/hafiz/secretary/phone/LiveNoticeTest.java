@@ -241,7 +241,7 @@ public final class LiveNoticeTest {
             SystemClock.sleep(300);
             JSONArray strokes=new JSONArray(new String(input("ink-"+fixture.getInt("inkIndex")+".json"),StandardCharsets.UTF_8));
             draw(strokes);
-            var ink=new java.util.concurrent.CompletableFuture<String>();
+            var ink=new java.util.concurrent.CompletableFuture<InkReading>();
             byte[][] raster={null};
             screen.onActivity(a -> {
                 WordEntry editor=(WordEntry)get(a,"wordEntry");
@@ -253,17 +253,36 @@ public final class LiveNoticeTest {
                 } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
                 assertNotNull(raster[0]);
                 assertNotNull(editor.strokes());
-                reader.word(editor.strokes(),raster[0],editor.normalizedInk(),ink::complete);
+                reader.readInk(editor.strokes(),raster[0],editor.normalizedInk(),ink::complete);
                 a.wordDone("");
             });
-            String pen=ink.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            InkReading local=ink.get(18,java.util.concurrent.TimeUnit.SECONDS);
+            String pen=local.first();
+            InkDecision decision=new InkDecision();
+            assertNull(decision.remote("किशोर",true));
+            InkReading visible=decision.device(local);
+            assertNotNull(visible);
+            assertTrue(visible.first().equals(local.first()) || visible.first().equals(local.other()));
+            assertTrue(visible.other().equals(local.first()) || visible.other().equals(local.other()));
+            Log.i(TAG,"pen_result case="+index+" first="+local.first()+" other="+local.other()+" agreed="+local.corroborated());
             var image=new java.util.concurrent.CompletableFuture<String>();
             screen.onActivity(a -> reader.word(null,raster[0],image::complete));
-            String optical=image.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            String optical=image.get(18,java.util.concurrent.TimeUnit.SECONDS);
             String expected=fixture.getString("ink");
             Log.i(TAG,"reader case="+index+" expected="+expected+" stroke="+pen+" optical="+optical);
             screen.onActivity(a -> {
                 a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
+                a.nameAudioEnded(a.nameTurn(),null);
+                assertTrue("The spoken name must stay active",a.nameTurn()>=0);
+            });
+            if (index==1) SystemClock.sleep(3400);
+            screen.onActivity(a -> {
+                java.util.List<JSONObject> replies=new java.util.ArrayList<>();
+                a.tool("write_word",new JSONObject(),replies::add);
+                assertEquals(1,replies.size());
+                assertTrue(replies.get(0).optBoolean("pending"));
+                assertNull(get(a,"wordEntry"));
+                Log.i(TAG,"reader case="+index+" retained_spoken_name=true");
                 a.finalSpeech("नाव दीपाली आहे.");
                 assertEquals(draft,SecretaryStore.draft(a));
                 a.finalSpeech(". दीपाली.");

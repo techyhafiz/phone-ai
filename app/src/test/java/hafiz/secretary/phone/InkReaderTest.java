@@ -63,4 +63,47 @@ public class InkReaderTest {
         assertThrows(IllegalArgumentException.class,()->new InkSheet(0));
         assertThrows(IllegalArgumentException.class,()->new InkSheet(21));
     }
+
+    @Test public void shapeSearchNeverRewritesAWholeWordOrMixesScripts() {
+        Set<String> variants=InkGeometry.hypotheses("नग");
+        assertTrue(variants.contains("नाग"));
+        assertTrue(variants.contains("नगा"));
+        assertTrue(variants.contains("कनग"));
+        assertFalse(variants.contains("कनाग"));
+        for (String word:variants) assertEquals(3,word.length());
+        for (String reject:List.of("","जॉन Doe","क्","डाा","का?","कखगघ","123","क ख"))
+            assertTrue(reject,InkGeometry.hypotheses(reject).isEmpty());
+        assertFalse(InkGeometry.hypotheses("नाग").contains("नााग"));
+    }
+
+    @Test public void closestShapeStillRequiresAQualityAndRunnerUpMargin() {
+        assertFalse(InkGeometry.confident(1.0,.10,1.7));
+        assertFalse(InkGeometry.confident(2.0,.60,.65));
+        assertFalse(InkGeometry.confident(3.0,1.4,2.7));
+        assertFalse(InkGeometry.confident(1.45,1.03,1.50));
+        assertFalse(InkGeometry.confident(Double.POSITIVE_INFINITY,.15,2.7));
+        assertTrue(InkGeometry.confident(2.4,.48,1.6));
+    }
+
+    @Test public void outlineDistanceChecksBothMissingAndUnexpectedInk() {
+        int w=100,h=70;
+        int[] input=new int[w*h];
+        Arrays.fill(input,0xffffffff);
+        assertNull(InkGeometry.measure(input,w,h));
+        for (int y=6;y<63;y++) for (int x=3;x<97;x++)
+            if (y<12 || x>=17 && x<24 || x>=78 && x<85) input[y*w+x]=0xff101010;
+        var original=InkGeometry.measure(input,w,h);
+        assertNotNull(original);
+        assertEquals(0,original.error(original),0);
+        for (int y=12;y<63;y++) for (int x=48;x<55;x++) input[y*w+x]=0xff101010;
+        var extra=InkGeometry.measure(input,w,h);
+        assertNotNull(extra);
+        assertTrue(original.error(extra)>.4);
+        assertEquals(original.error(extra),extra.error(original),1e-6);
+        InkReading agreed=new InkReading("धन","",true);
+        assertSame(agreed,InkGeometry.verify(extra,agreed,List.of("धन"),Long.MAX_VALUE));
+        InkReading uncertain=new InkReading("धन","धून",false);
+        assertSame(uncertain,InkGeometry.verify(null,uncertain,List.of("धन"),Long.MAX_VALUE));
+        assertSame(uncertain,InkGeometry.verify(extra,uncertain,List.of("धन"),0));
+    }
 }

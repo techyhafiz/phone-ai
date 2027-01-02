@@ -90,17 +90,31 @@ final class LocalReader {
 
     void photo(byte[] jpeg,NoticeDetail.Request field,String draft,Consumer<String> result) {
         run(id -> {
+            long expires=android.os.SystemClock.elapsedRealtime()+9800;
             Bitmap source=InkSheet.decode(jpeg,1536);
             if (source==null) return "";
-            VenueSheet views;
-            try { views=new VenueSheet(source); }
-            finally { source.recycle(); }
-            com.google.android.gms.tasks.Task<Text> reading=null;
+            com.google.android.gms.tasks.Task<Text> full=null;
             try {
-                if (closed || generation!=id) return "";
-                reading=textReader().process(InputImage.fromBitmap(views.image,0));
-                return views.read(Tasks.await(reading,9800,TimeUnit.MILLISECONDS),field,draft);
-            } finally { releaseAfterReading(views.image,reading); }
+                VenueSheet views=new VenueSheet(source);
+                List<String> bands;
+                com.google.android.gms.tasks.Task<Text> reading=null;
+                try {
+                    if (closed || generation!=id) return "";
+                    reading=textReader().process(InputImage.fromBitmap(views.image,0));
+                    bands=views.readings(Tasks.await(reading,Math.max(1,expires-android.os.SystemClock.elapsedRealtime()),
+                            TimeUnit.MILLISECONDS));
+                } finally { releaseAfterReading(views.image,reading); }
+                String match=VenueSheet.agreed(field,draft,bands);
+                long remaining=expires-android.os.SystemClock.elapsedRealtime();
+                if (!match.isEmpty() || closed || generation!=id || remaining<900) return match;
+                // A smaller copy can lose a vowel sign. The full image may
+                // support another reading but cannot override disagreement.
+                full=textReader().process(InputImage.fromBitmap(source,0));
+                bands.add(Tasks.await(full,remaining,TimeUnit.MILLISECONDS).getText());
+                String checked=VenueSheet.agreed(field,draft,bands);
+                Log.i("SecretaryFlow","photo_full_resolution match="+!checked.isEmpty());
+                return checked;
+            } finally { releaseAfterReading(source,full); }
         },"",result,11000);
     }
 
@@ -138,8 +152,11 @@ final class LocalReader {
             long start=android.os.SystemClock.elapsedRealtime();
             byte[] preferred=normalized==null?jpeg:normalized;
             List<String> optical=new ArrayList<>();
+            InkGeometry.Shape shape=null;
             try {
-                optical.addAll(sheet(Collections.singletonList(jpeg),normalized,9500).get(0));
+                var sample=sheet(Collections.singletonList(jpeg),normalized,9500).get(0);
+                shape=sample.outline();
+                optical.addAll(sample.readings());
                 int remaining=remainingInkMs(start);
                 if (!closed && id==generation && remaining>=1000 && optical.size()<2) {
                     String single=readImage(preferred,remaining);
@@ -148,9 +165,13 @@ final class LocalReader {
             } catch (Exception | LinkageError unavailable) {
                 Log.i("SecretaryFlow","ink_optical_unavailable type="+unavailable.getClass().getSimpleName());
             }
+            if (closed || id!=generation) return InkReading.EMPTY;
+            InkReading ranked=InkReading.rank(optical,digital);
+            InkReading verified=verify(shape,ranked,optical,start+12500);
             Log.i("SecretaryFlow","ink_optical ms="+(android.os.SystemClock.elapsedRealtime()-start)
-                    +" views="+optical.size()+" pen_candidates="+digital.size());
-            return InkReading.rank(optical,digital);
+                    +" views="+optical.size()+" pen_candidates="+digital.size()
+                    +" shape_available="+(shape!=null)+" shape_changed="+!verified.equals(ranked));
+            return verified;
         },InkReading.EMPTY,result,16000);
     }
 
@@ -159,9 +180,13 @@ final class LocalReader {
         if (encodedWords.isEmpty() || encodedWords.size()>20) throw new IllegalArgumentException("Expected 1–20 words");
         List<byte[]> batch=new ArrayList<>(encodedWords);
         run(id -> {
+            long deadline=android.os.SystemClock.elapsedRealtime()+29000;
             List<String> answers=new ArrayList<>();
-            for (var candidates:sheet(batch,null,28000))
-                answers.add(InkReading.rank(candidates,Collections.emptyList()).first());
+            for (var sample:sheet(batch,null,28000)) {
+                if (closed || id!=generation) break;
+                InkReading ranked=InkReading.rank(sample.readings(),Collections.emptyList());
+                answers.add(verify(sample.outline(),ranked,sample.readings(),deadline).first());
+            }
             return answers;
         },Collections.nCopies(batch.size(),""),done,30000);
     }
@@ -169,7 +194,16 @@ final class LocalReader {
         if (textReader==null) textReader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
         return textReader;
     }
-    private List<List<String>> sheet(List<byte[]> words,byte[] normalized,int timeoutMs) throws Exception {
+    private static InkReading verify(InkGeometry.Shape shape,InkReading prior,List<String> optical,long deadline) {
+        try {
+            long limit=Math.min(deadline,android.os.SystemClock.elapsedRealtime()+450);
+            return InkGeometry.verify(shape,prior,optical,limit);
+        } catch (RuntimeException | LinkageError unavailable) {
+            Log.i("SecretaryFlow","ink_geometry_unavailable type="+unavailable.getClass().getSimpleName());
+            return prior;
+        }
+    }
+    private List<InkSheet.Sample> sheet(List<byte[]> words,byte[] normalized,int timeoutMs) throws Exception {
         InkSheet sheet=new InkSheet(words.size());
         com.google.android.gms.tasks.Task<Text> request=null;
         try {

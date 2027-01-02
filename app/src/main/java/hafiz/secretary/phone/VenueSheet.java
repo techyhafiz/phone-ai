@@ -77,7 +77,7 @@ final class VenueSheet {
         return best>level*1.06?angle:0;
     }
 
-    String read(Text result,NoticeDetail.Request field,String draft) {
+    List<String> readings(Text result) {
         List<List<Text.Line>> bands=new ArrayList<>();
         for (int i=0;i<VIEWS;i++) bands.add(new ArrayList<>());
         for (var block:result.getTextBlocks()) for (var line:block.getLines()) {
@@ -98,7 +98,7 @@ final class VenueSheet {
             }
             texts.add(b.toString());
         }
-        return agreed(field,draft,texts);
+        return texts;
     }
 
     static String agreed(NoticeDetail.Request field,String draft,List<String> views) {

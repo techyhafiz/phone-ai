@@ -1073,7 +1073,10 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         pendingChoice=localOptions;
         nameChoices=true;
         displayChoices(names[0],names.length>1?names[1]:"");
-        if (live!=null) live.cue(names.length==1 ? "The app is displaying one possible name. Ask if it is correct. Wait for a tap or yes."
+        if (live!=null && names.length==1 && primaryName.isEmpty() && clipNames.length==0) {
+            live.cue("The short answer was not clear. Do not read the guess aloud. In the caller's language ask once to tap if right, "
+                    +"otherwise say the name twice, starting with the word name. Marathi: ‘बरोबर असेल तर टॅप करा. नाहीतर नाव दोनदा सांगा.’ Wait.");
+        } else if (live!=null) live.cue(names.length==1 ? "The app is displaying one possible name. Ask if it is correct. Wait for a tap or yes."
                 : "Two spellings are on screen. Ask the caller to tap the right one or say first or second. Wait.");
     }
     void interimDone() {
@@ -2102,60 +2105,42 @@ public final class SecretaryActivity extends Page implements SensorEventListener
         session.processing=SystemClock.elapsedRealtime();
         int id=++scanGeneration;
         class Results {
-            InkReading device=localReader==null?InkReading.EMPTY:null;
-            String online, alternate="";
-            boolean offered;
-            void ready() {
+            final InkDecision decision=new InkDecision();
+            final Runnable deadline=()->ready(decision.softDeadline());
+            void ready(InkReading reading) {
                 if (ended || held || editor!=wordEntry || id!=scanGeneration) return;
-                if (offered) {
-                    if (online!=null && device!=null) {
-                        editor.offerAlternative(scanId,online);
-                        editor.offerAlternative(scanId,alternate);
-                        if (!online.equalsIgnoreCase(device.first())) editor.offerAlternative(scanId,device.first());
+                if (reading==null) {
+                    if (decision.offered() && decision.complete()) {
+                        decision.alternatives(value -> editor.offerAlternative(scanId,value));
                         editor.checkingMore(scanId,false);
                         scanGeneration++;
                     }
                     return;
                 }
-                boolean clear=online!=null && !online.isEmpty();
-                if (!clear && device==null) return;
-                // An uncorroborated optical guess stays provisional. A delayed
-                // service can still produce a better reading before confirmation.
-                if (online==null && (!allowLocal || !device.corroborated())) return;
-                offered=true;
+                handler.removeCallbacks(deadline);
                 session.processing=0;
-                InkReading local=device==null?InkReading.EMPTY:device;
-                InkReading reading=clear?local.withOnline(online,alternate):local;
                 if (session.personInput() && !reading.first().isEmpty() && reading.other().isEmpty()) {
                     String hint=NameResolver.hint(reading.first(),NameVocabulary.loaded(SecretaryActivity.this));
                     if (!hint.isEmpty() && !hint.equalsIgnoreCase(reading.first()))
                         reading=new InkReading(reading.first(),hint,reading.corroborated());
                 }
-                Log.i("SecretaryFlow","ink_first source="+(clear?"online":reading.first().isEmpty()?"none":"device")
-                        +" corroborated="+reading.corroborated());
+                Log.i("SecretaryFlow","ink_first source="+(decision.hasRemoteEvidence()?"independent":reading.first().isEmpty()?"none":"device")
+                        +" corroborated="+reading.corroborated()+" pending="+!decision.complete());
                 editor.recognized(scanId,reading.first(),reading.other());
-                if (online==null) editor.checkingMore(scanId,true);
+                if (!decision.complete()) editor.checkingMore(scanId,true);
                 if (!editor.reading().isEmpty() && live!=null && visible)
                     live.cue("The handwriting is on screen for checking. Ask once for a tap or spoken selection. Do not read out a guess. Wait.");
-                if (online!=null && device!=null) scanGeneration++;
+                if (decision.complete()) scanGeneration++;
             }
-            boolean allowLocal;
         }
         Results results=new Results();
+        handler.postDelayed(results.deadline,InkDecision.SOFT_MS);
         if (localReader!=null) {
             var strokes=editor.strokes();
-            handler.postDelayed(() -> { results.allowLocal=true; results.ready(); },1800);
-            localReader.readInk(strokes,jpeg,normalized,text -> {
-                results.device=text;
-                results.ready();
-            });
-        }
-        live.word(jpeg,normalized,session.personInput(),text -> {
-            String[] values=NoticeDetail.wordReadings(text);
-            results.online=values.length>0?values[0]:"";
-            results.alternate=values.length>1?values[1]:"";
-            results.ready();
-        });
+            localReader.readInk(strokes,jpeg,normalized,value -> results.ready(results.decision.device(value)));
+        } else results.ready(results.decision.device(InkReading.EMPTY));
+        live.wordEvidence(jpeg,normalized,session.personInput(),
+                (value,inCall) -> results.ready(results.decision.remote(value,inCall)));
     }
     void wordDone(String text) {
         if (wordEntry!=null) picked(text);

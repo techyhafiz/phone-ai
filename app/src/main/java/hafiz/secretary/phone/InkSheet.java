@@ -10,7 +10,9 @@ import java.util.*;
  * No neighbouring label, dictionary entry or sample answer is rendered.
  */
 final class InkSheet {
+    record Sample(List<String> readings,InkGeometry.Shape outline) {}
     private final int cells,views,columns,cellWidth,cellHeight;
+    private final InkGeometry.Shape[] outlines;
     final Bitmap image;
     private final Canvas canvas;
     private final Paint filter=new Paint(Paint.FILTER_BITMAP_FLAG|Paint.ANTI_ALIAS_FLAG);
@@ -18,6 +20,7 @@ final class InkSheet {
     InkSheet(int samples) {
         if (samples<1 || samples>20) throw new IllegalArgumentException("Invalid recognition batch");
         cells=samples;
+        outlines=new InkGeometry.Shape[samples];
         columns=samples==1 ? 1 : Math.min(4,samples);
         views=samples==1 ? 6 : 3;
         cellWidth=samples==1 ? 592 : 352;
@@ -42,6 +45,8 @@ final class InkSheet {
         Bitmap heavy=decode(normalized==null?ink:normalized,1024);
         Bitmap original=normalized==null ? null : decode(ink,1024);
         try {
+            Bitmap measure=heavy==null?original:heavy;
+            if (measure!=null) outlines[sample]=InkGeometry.fromBitmap(measure);
             if (heavy!=null) render(heavy,sample,original==null?0:1);
             if (original!=null) render(original,sample,heavy==null?0:2);
         } finally {
@@ -95,11 +100,11 @@ final class InkSheet {
         if (right<=left || bottom<=top) return null;
         return new Rect(Math.max(0,left-2),Math.max(0,top-2),Math.min(w,right+3),Math.min(h,bottom+3));
     }
-    List<List<String>> collect(Text result) {
+    List<Sample> collect(Text result) {
         // A detector sometimes joins two neighbouring words into one line.
         // Attribute individual elements by their own boxes, never by list order.
-        List<List<String>> found=new ArrayList<>();
-        for (int i=0;i<cells;i++) found.add(new ArrayList<>());
+        List<Sample> found=new ArrayList<>();
+        for (int i=0;i<cells;i++) found.add(new Sample(new ArrayList<>(),outlines[i]));
         Map<Integer,List<Text.Element>> bins=new TreeMap<>();
         for (Text.TextBlock block:result.getTextBlocks()) for (Text.Line line:block.getLines()) {
             for (Text.Element e:line.getElements()) {
@@ -124,7 +129,7 @@ final class InkSheet {
                 word.append(part.getText());
             }
             String candidate=NoticeDetail.inkWord(word.toString());
-            if (!candidate.isEmpty()) found.get(sample).add(candidate);
+            if (!candidate.isEmpty()) found.get(sample).readings().add(candidate);
         }
         return found;
     }

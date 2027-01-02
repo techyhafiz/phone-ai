@@ -7,6 +7,7 @@ import android.util.Base64;
 import android.util.Log;
 import java.io.IOException;
 import java.util.concurrent.*;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import okhttp3.*;
 import org.json.*;
@@ -326,7 +327,10 @@ final class LiveLink implements CallAudio.Input {
     // A clipped utterance often fails endpoint detection. A bounded second reading can
     // suggest spellings to the caller. It can never authorize an edit or a tool call.
     synchronized void checkName(byte[] wav,Consumer<String[]> done) {
-        if (closed || held || nameCheck!=null || wav==null || !readers.available(NAME_MODEL,SystemClock.elapsedRealtime())) {
+        String skip=closed || held ? "inactive" : nameCheck!=null ? "busy" : wav==null ? "no_audio" :
+                !readers.available(NAME_MODEL,SystemClock.elapsedRealtime()) ? "backoff" : "";
+        if (!skip.isEmpty()) {
+            Log.i("SecretaryFlow","name_clip_skip reason="+skip);
             main.post(() -> done.accept(new String[0]));
             return;
         }
@@ -352,10 +356,14 @@ final class LiveLink implements CallAudio.Input {
                 .post(RequestBody.create(body,MediaType.get("application/json"))).build());
         nameCheck=check;
         check.timeout().timeout(6,TimeUnit.SECONDS);
+        long requestedAt=SystemClock.elapsedRealtime();
         check.enqueue(new Callback() {
-            @Override public void onFailure(Call call,IOException ex) { finish(new String[0]); }
+            @Override public void onFailure(Call call,IOException ex) {
+                finish(new String[0],0,call.isCanceled()?"cancelled":"transport");
+            }
             @Override public void onResponse(Call call,Response response) {
                 String[] result={};
+                String outcome=response.isSuccessful()?"incomplete":"http";
                 readers.response(NAME_MODEL,response.code(),response.header("Retry-After"),
                         SystemClock.elapsedRealtime(),System.currentTimeMillis());
                 try (response) {
@@ -368,14 +376,17 @@ final class LiveLink implements CallAudio.Input {
                                 if (p.optBoolean("thought") || !p.has("text")) continue;
                                 JSONObject data=new JSONObject(p.getString("text"));
                                 result=NoticeDetail.suggestions(data.opt("name"),data.opt("alternative"));
+                                outcome=result.length==0?"empty":"ok";
                                 break;
                             }
                         }
                     }
-                } catch (IOException | JSONException ignored) { }
-                finish(result);
+                } catch (IOException | JSONException ignored) { outcome="invalid_response"; }
+                finish(result,response.code(),outcome);
             }
-            private void finish(String[] result) {
+            private void finish(String[] result,int status,String outcome) {
+                Log.i("SecretaryFlow","name_clip_result code="+status+" outcome="+outcome+
+                        " ms="+(SystemClock.elapsedRealtime()-requestedAt));
                 main.post(() -> {
                     synchronized (LiveLink.this) {
                         if (closed || held || nameCheck!=check) return;
@@ -1001,12 +1012,16 @@ final class LiveLink implements CallAudio.Input {
         word(bytes,null,false,done);
     }
     void word(byte[] bytes,byte[] normalized,boolean person,Consumer<String> done) {
+        wordEvidence(bytes,normalized,person,(text,inCall)->done.accept(text));
+    }
+    void wordEvidence(byte[] bytes,byte[] normalized,boolean person,BiConsumer<String,Boolean> done) {
         String prompt=WORD+(person?" The caller is supplying a person's name for a labelled field.":"");
         if (normalized!=null && bytes.length+normalized.length<=5*1024*1024) {
             prompt+=" Both images show the SAME ink. The first preserves the original strokes. "
                     +"Use the second to check letter shapes at a different pen width. Return one reading, never concatenate the two.";
         } else normalized=null;
-        recognize(bytes,normalized,prompt,Reading.INK,done);
+        recognize(bytes,normalized,prompt,Reading.INK,value -> done.accept(value,false),
+                value -> done.accept(value,true));
     }
     // Document requests keep the full timeout per model. A single field gets
     // one two-minute window. Deadlines are cumulative, so a fast refusal gives
@@ -1020,6 +1035,10 @@ final class LiveLink implements CallAudio.Input {
         }
     }
     private void recognize(byte[] bytes,byte[] normalized,String prompt,Reading reading,Consumer<String> done) {
+        recognize(bytes,normalized,prompt,reading,done,done);
+    }
+    private void recognize(byte[] bytes,byte[] normalized,String prompt,Reading reading,
+                           Consumer<String> done,Consumer<String> fallback) {
         cancelPhoto();
         if (closed) return;
         if (bytes.length==0 || bytes.length>5*1024*1024) { done.accept(""); return; }
@@ -1038,7 +1057,7 @@ final class LiveLink implements CallAudio.Input {
         readPhoto(withThinking,plain,reading,0,false,start,reading.deadline(0,start),text->{
             if (text==null) done.accept(""); // access denied; never try another route
             else if (text.isEmpty() && reading!=Reading.DOCUMENT)
-                readInCall(normalized==null?bytes:normalized,reading,start,done);
+                readInCall(normalized==null?bytes:normalized,reading,start,fallback);
             else done.accept(text);
         });
     }

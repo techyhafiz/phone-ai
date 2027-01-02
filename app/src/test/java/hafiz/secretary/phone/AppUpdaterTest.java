@@ -25,6 +25,14 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class AppUpdaterTest {
+    @Test public void handwritingDownloadsCannotReplaceTheUpdateJob() {
+        Application application=RuntimeEnvironment.getApplication();
+        assertTrue(application instanceof androidx.work.Configuration.Provider);
+        var config=((androidx.work.Configuration.Provider)application).getWorkManagerConfiguration();
+        assertTrue(config.getMinJobSchedulerId()>UpdateJobService.JOB_ID);
+        assertTrue(config.getMaxJobSchedulerId()-config.getMinJobSchedulerId()>=1000);
+    }
+
     private final Application app = RuntimeEnvironment.getApplication();
 
     private static String sha256(byte[] data) throws Exception {
