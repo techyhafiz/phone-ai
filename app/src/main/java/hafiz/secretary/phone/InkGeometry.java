@@ -210,7 +210,33 @@ final class InkGeometry {
         return Double.isFinite(original) && original>=1.2 && best<=1.12 &&
                 best<=original*.65 && original-best>=.48 && next-best>=.16;
     }
+    static final class Match {
+        final double baseline;
+        double best,second=Double.POSITIVE_INFINITY;
+        String spelling="";
+        Match(double baseline) { this.baseline=best=baseline; }
+        void check(String candidate,double score) {
+            if (score<best) {
+                second=best;
+                best=score;
+                spelling=candidate;
+            } else if (score<second) second=score;
+        }
+        // Two widths are related views of the same strokes, not separate
+        // confirmations. Require a substantial improvement and a clear margin
+        // in each view, even with a small tolerance for the writer's style.
+        private boolean supports() {
+            return !spelling.isEmpty() && Double.isFinite(baseline) && best<=H*.05
+                    && best<=baseline*.65 && baseline-best>=1 && second-best>=.20;
+        }
+        boolean consistentWith(Match original) {
+            return original!=null && supports() && original.supports() && spelling.equals(original.spelling);
+        }
+    }
     static InkReading verify(Shape actual,InkReading prior,List<String> optical,long deadline) {
+        return verify(actual,null,prior,optical,deadline);
+    }
+    static InkReading verify(Shape actual,Shape original,InkReading prior,List<String> optical,long deadline) {
         if (actual==null || prior.corroborated() || !optical.contains(prior.first())
                 || SystemClock.elapsedRealtime()>=deadline) return prior;
         Set<String> candidates=hypotheses(prior.first());
@@ -219,19 +245,20 @@ final class InkGeometry {
             candidates.add(word);
         Templates fonts=new Templates();
         try {
-            double baseline=actual.error(fonts.render(prior.first()));
-            if (!Double.isFinite(baseline) || baseline<1.2) return prior;
-            String better="";
-            double best=baseline,second=Double.POSITIVE_INFINITY;
+            Shape base=fonts.render(prior.first());
+            Match match=new Match(actual.error(base));
+            if (!Double.isFinite(match.baseline) || match.baseline<1.2) return prior;
+            Match raw=original==null || original==actual ? null : new Match(original.error(base));
             for (String candidate:candidates) {
                 // A partial search cannot establish the runner-up margin.
                 if (SystemClock.elapsedRealtime()>=deadline) return prior;
-                double score=actual.error(fonts.render(candidate));
-                if (score<best) { second=best; best=score; better=candidate; }
-                else if (score<second) second=score;
+                Shape shape=fonts.render(candidate);
+                match.check(candidate,actual.error(shape));
+                if (raw!=null) raw.check(candidate,original.error(shape));
             }
-            if (!confident(baseline,best,second) || NoticeDetail.inkWord(better).isEmpty()) return prior;
-            return new InkReading(better,prior.first(),false);
+            if (!confident(match.baseline,match.best,match.second) && !match.consistentWith(raw)) return prior;
+            if (NoticeDetail.inkWord(match.spelling).isEmpty()) return prior;
+            return new InkReading(match.spelling,prior.first(),false);
         } finally { fonts.raster.recycle(); }
     }
 }

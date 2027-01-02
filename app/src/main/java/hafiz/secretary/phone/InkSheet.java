@@ -10,9 +10,10 @@ import java.util.*;
  * No neighbouring label, dictionary entry or sample answer is rendered.
  */
 final class InkSheet {
-    record Sample(List<String> readings,InkGeometry.Shape outline) {}
+    record Sample(List<String> readings,InkGeometry.Shape outline,InkGeometry.Shape original) {}
     private final int cells,views,columns,cellWidth,cellHeight;
     private final InkGeometry.Shape[] outlines;
+    private final InkGeometry.Shape[] originals;
     final Bitmap image;
     private final Canvas canvas;
     private final Paint filter=new Paint(Paint.FILTER_BITMAP_FLAG|Paint.ANTI_ALIAS_FLAG);
@@ -21,6 +22,7 @@ final class InkSheet {
         if (samples<1 || samples>20) throw new IllegalArgumentException("Invalid recognition batch");
         cells=samples;
         outlines=new InkGeometry.Shape[samples];
+        originals=new InkGeometry.Shape[samples];
         columns=samples==1 ? 1 : Math.min(4,samples);
         views=samples==1 ? 6 : 3;
         cellWidth=samples==1 ? 592 : 352;
@@ -47,6 +49,7 @@ final class InkSheet {
         try {
             Bitmap measure=heavy==null?original:heavy;
             if (measure!=null) outlines[sample]=InkGeometry.fromBitmap(measure);
+            if (heavy!=null && original!=null) originals[sample]=InkGeometry.fromBitmap(original);
             if (heavy!=null) render(heavy,sample,original==null?0:1);
             if (original!=null) render(original,sample,heavy==null?0:2);
         } finally {
@@ -104,7 +107,7 @@ final class InkSheet {
         // A detector sometimes joins two neighbouring words into one line.
         // Attribute individual elements by their own boxes, never by list order.
         List<Sample> found=new ArrayList<>();
-        for (int i=0;i<cells;i++) found.add(new Sample(new ArrayList<>(),outlines[i]));
+        for (int i=0;i<cells;i++) found.add(new Sample(new ArrayList<>(),outlines[i],originals[i]));
         Map<Integer,List<Text.Element>> bins=new TreeMap<>();
         for (Text.TextBlock block:result.getTextBlocks()) for (Text.Line line:block.getLines()) {
             for (Text.Element e:line.getElements()) {

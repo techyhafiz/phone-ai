@@ -76,6 +76,26 @@ public class InkReaderTest {
         assertFalse(InkGeometry.hypotheses("नाग").contains("नााग"));
     }
 
+    @Test public void twoInkWidthsMustIndependentlySeparateTheSameBestOption() {
+        var pen=new InkGeometry.Match(3.0);
+        var raw=new InkGeometry.Match(2.8);
+        pen.check("नाग",1.6);
+        pen.check("नगा",2.2);
+        assertFalse(pen.consistentWith(null));
+        raw.check("नगा",1.74);
+        assertFalse(pen.consistentWith(raw));
+        raw.check("नाग",1.42);
+        assertTrue(pen.consistentWith(raw));
+        raw.check("नगु",1.46);
+        assertFalse(pen.consistentWith(raw));
+        var poor=new InkGeometry.Match(5.2);
+        poor.check("नाग",2.5);
+        assertFalse(pen.consistentWith(poor));
+        var noBase=new InkGeometry.Match(Double.POSITIVE_INFINITY);
+        noBase.check("नाग",1.42);
+        assertFalse(pen.consistentWith(noBase));
+    }
+
     @Test public void closestShapeStillRequiresAQualityAndRunnerUpMargin() {
         assertFalse(InkGeometry.confident(1.0,.10,1.7));
         assertFalse(InkGeometry.confident(2.0,.60,.65));

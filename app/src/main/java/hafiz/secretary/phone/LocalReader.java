@@ -152,10 +152,11 @@ final class LocalReader {
             long start=android.os.SystemClock.elapsedRealtime();
             byte[] preferred=normalized==null?jpeg:normalized;
             List<String> optical=new ArrayList<>();
-            InkGeometry.Shape shape=null;
+            InkGeometry.Shape shape=null,original=null;
             try {
                 var sample=sheet(Collections.singletonList(jpeg),normalized,9500).get(0);
                 shape=sample.outline();
+                original=sample.original();
                 optical.addAll(sample.readings());
                 int remaining=remainingInkMs(start);
                 if (!closed && id==generation && remaining>=1000 && optical.size()<2) {
@@ -167,7 +168,7 @@ final class LocalReader {
             }
             if (closed || id!=generation) return InkReading.EMPTY;
             InkReading ranked=InkReading.rank(optical,digital);
-            InkReading verified=verify(shape,ranked,optical,start+12500);
+            InkReading verified=verify(shape,original,ranked,optical,start+12500);
             Log.i("SecretaryFlow","ink_optical ms="+(android.os.SystemClock.elapsedRealtime()-start)
                     +" views="+optical.size()+" pen_candidates="+digital.size()
                     +" shape_available="+(shape!=null)+" shape_changed="+!verified.equals(ranked));
@@ -185,7 +186,7 @@ final class LocalReader {
             for (var sample:sheet(batch,null,28000)) {
                 if (closed || id!=generation) break;
                 InkReading ranked=InkReading.rank(sample.readings(),Collections.emptyList());
-                answers.add(verify(sample.outline(),ranked,sample.readings(),deadline).first());
+                answers.add(verify(sample.outline(),sample.original(),ranked,sample.readings(),deadline).first());
             }
             return answers;
         },Collections.nCopies(batch.size(),""),done,30000);
@@ -194,10 +195,10 @@ final class LocalReader {
         if (textReader==null) textReader=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
         return textReader;
     }
-    private static InkReading verify(InkGeometry.Shape shape,InkReading prior,List<String> optical,long deadline) {
+    private static InkReading verify(InkGeometry.Shape shape,InkGeometry.Shape original,InkReading prior,List<String> optical,long deadline) {
         try {
             long limit=Math.min(deadline,android.os.SystemClock.elapsedRealtime()+450);
-            return InkGeometry.verify(shape,prior,optical,limit);
+            return InkGeometry.verify(shape,original,prior,optical,limit);
         } catch (RuntimeException | LinkageError unavailable) {
             Log.i("SecretaryFlow","ink_geometry_unavailable type="+unavailable.getClass().getSimpleName());
             return prior;
