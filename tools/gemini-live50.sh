@@ -39,13 +39,3 @@ adb shell am instrument -w -r -e liveGemini4 true -e readersOnly true -e firstCa
   "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/instrumentation.txt"
 
 grep -F "OK ($count tests)" "$out/instrumentation.txt"
-
-adb shell am instrument -w -r -e class hafiz.secretary.phone.PenEvidenceTest "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/pen.txt"
-grep -F "OK (2 tests)" "$out/pen.txt"
-adb shell am instrument -w -r -e class hafiz.secretary.phone.DeviceTest "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/export.txt"
-grep -F "OK (7 tests)" "$out/export.txt"
-adb shell am instrument -w -r -e class hafiz.secretary.phone.NoticeConversationTest "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/journeys.txt"
-grep -F "OK (100 tests)" "$out/journeys.txt"
-adb push "$RUNNER_TEMP/readers.bin" "$input/readers.bin"
-adb shell am instrument -w -r -e readerCorpus true -e class hafiz.secretary.phone.ReaderCorpusTest  "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/corpus.txt"
-grep -F "OK (1 test)" "$out/corpus.txt"

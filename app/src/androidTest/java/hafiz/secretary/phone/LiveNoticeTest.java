@@ -242,7 +242,7 @@ public final class LiveNoticeTest {
             JSONArray strokes=new JSONArray(new String(input("ink-"+fixture.getInt("inkIndex")+".json"),StandardCharsets.UTF_8));
             draw(strokes);
             var ink=new java.util.concurrent.CompletableFuture<InkReading>();
-            byte[][] raster={null};
+            byte[][] raster={null,null};
             screen.onActivity(a -> {
                 WordEntry editor=(WordEntry)get(a,"wordEntry");
                 Object pad=get(editor,"pad");
@@ -253,6 +253,7 @@ public final class LiveNoticeTest {
                 } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
                 assertNotNull(raster[0]);
                 assertNotNull(editor.strokes());
+                raster[1]=editor.normalizedInk();
                 reader.readInk(editor.strokes(),raster[0],editor.normalizedInk(),ink::complete);
                 a.wordDone("");
             });
@@ -265,11 +266,40 @@ public final class LiveNoticeTest {
             assertTrue(visible.first().equals(local.first()) || visible.first().equals(local.other()));
             assertTrue(visible.other().equals(local.first()) || visible.other().equals(local.other()));
             Log.i(TAG,"pen_result case="+index+" first="+local.first()+" other="+local.other()+" agreed="+local.corroborated());
-            var image=new java.util.concurrent.CompletableFuture<String>();
-            screen.onActivity(a -> reader.word(null,raster[0],image::complete));
-            String optical=image.get(18,java.util.concurrent.TimeUnit.SECONDS);
-            String expected=fixture.getString("ink");
-            Log.i(TAG,"reader case="+index+" expected="+expected+" stroke="+pen+" optical="+optical);
+            // Diagnostics for recorded, synthetic test inputs only.
+            if (index<=5) {
+                for(byte[] variant:raster) if(variant!=null) {
+                    android.graphics.Bitmap bits=InkSheet.decode(variant,1024);
+                    var sample=InkGeometry.fromBitmap(bits);
+                    bits.recycle();
+                    if(sample==null) continue;
+                    var template=Class.forName(InkGeometry.class.getName()+"$Templates");
+                    var ctor=template.getDeclaredConstructor();
+                    ctor.setAccessible(true);
+                    var fonts=ctor.newInstance();
+                    var render=template.getDeclaredMethod("render",String.class);
+                    render.setAccessible(true);
+                    var shapes=new java.util.TreeMap<Double,String>();
+                    long start=SystemClock.elapsedRealtime();
+                    var own=(InkGeometry.Shape)render.invoke(fonts,pen);
+                    for(String candidate:InkGeometry.hypotheses(pen)) {
+                        var outline=(InkGeometry.Shape)render.invoke(fonts,candidate);
+                        if(outline!=null) shapes.put(sample.error(outline),candidate);
+                    }
+                    Log.i(TAG,"outline case="+index+" base="+sample.error(own)+" ms="+(SystemClock.elapsedRealtime()-start)
+                        +" matches="+shapes.entrySet().stream().limit(5).collect(java.util.stream.Collectors.toList()));
+                }
+            }
+            if (seen.isEmpty()) {
+                android.graphics.Bitmap source=InkSheet.decode(jpeg,1536);
+                VenueSheet views=new VenueSheet(source);
+                try (var recognizer=com.google.mlkit.vision.text.TextRecognition.getClient(
+                    new com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions.Builder().build())) {
+                    var response=com.google.android.gms.tasks.Tasks.await(recognizer.process(
+                      com.google.mlkit.vision.common.InputImage.fromBitmap(views.image,0)),12,java.util.concurrent.TimeUnit.SECONDS);
+                    Log.i(TAG,"plate case="+index+" reads="+oneLine(views.readings(response).toString(),420));
+                }
+            }
             screen.onActivity(a -> {
                 a.finalSpeech("समन्वयकाचं नाव मला विचारा.");
                 a.nameAudioEnded(a.nameTurn(),null);
